@@ -89,7 +89,11 @@ docker compose exec web flask users create <name> <email> --role annotator
   start the seed database from the image is copied there. Every start runs the Alembic
   migrations. Rebuilding or upgrading the image never overwrites the volume.
 - The image is CPU-only (about 2.7 GB, of which about 1 GB is the embedding model baked in
-  for semantic search). The container uses about 0.8 GB of RAM and is capped at 3 GB.
+  for semantic search).
+- Memory: about 110 MB until the first semantic search; then the model is loaded and the
+  container needs about 1 GB (peak 1.7 GB if nothing limits it, most of it reclaimable
+  file cache). The cap (`DIACHRONICON_MEM_LIMIT`, default `1200m`) must stay **below** the
+  server's RAM. A 2 GB server works with the default cap; 4 GB is comfortable.
 
 ### Operations
 
