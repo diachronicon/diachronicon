@@ -1,8 +1,8 @@
 ﻿{% extends "layout.html" %}
 
-{% macro search_like_this(name, value, alt_msg="[искать это]") -%}
-    <span class="search-like"><a
-        href="{{ url_for('search.search', **{name: value, 'no-search': 1})}}"
+{% macro search_like_this(href, alt_msg="[искать похожие]") -%}
+    <span class="search-like"><a title="{{ alt_msg }}"
+        href="{{ href }}"
             ><img class="search-icon" src="/static/icons/search.svg" alt="{{ alt_msg }}"></a>
     </span>
 {%- endmacro %}
@@ -54,19 +54,17 @@
            <div class="formula-data col-md-5 border-end">
                <label class="description-label label-formula">Формула</label>
                <span class="formula">{{ construction.formula }}</span>
-               {{ search_like_this('construction-formula', construction.formula)}}
+               {{ search_like_this(formula_search_url(construction.formula)) }}
            </div>
            <div class="syntax-data col-md-4 border-end">
                <label class="description-label label-synt">Синтаксическая функция</label>
                <span class="synt">{{ construction.synt_function_of_anchor }}</span>
-               {{ search_like_this('anchor-synt_function_of_anchor',
-                                    construction.synt_function_of_anchor)}}
+               {% if construction.synt_function_of_anchor %}{{ search_like_this(search_url(synt=first_atom(construction.synt_function_of_anchor))) }}{% endif %}
            </div>
            <div class="meaning-data col-md-3">
                <label class="description-label label-meaning">Значение</label>
                <span class="meaning">{{ construction.contemporary_meaning }}</span>
-               {{ search_like_this('construction-meaning',
-                                    construction.contemporary_meaning)}}
+               {% if construction.contemporary_meaning %}{{ search_like_this(search_url(meaning=first_atom(construction.contemporary_meaning))) }}{% endif %}
            </div>
        </section>
 
@@ -78,7 +76,7 @@
                <ul class="variants">
                {% for alt_variant in construction.get_alternate_formulas() %}
                <li><span class="variant" >{{
-                   alt_variant + " " + search_like_this("construction-formula", alt_variant)
+                   alt_variant + " " + search_like_this(formula_search_url(alt_variant))
                }}</span></li>
                {% endfor %}
                </ul>

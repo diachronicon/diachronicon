@@ -4,8 +4,10 @@ A Flask site that publishes the Diachronicon database, the history of Russian
 constructions (source → syntactic and semantic changes, with attestation dates
 and corpus examples), and lets annotators add and edit constructions.
 
-- **Public site**: home page, search (exact filters plus semantic search), one page per
-  construction with a timeline of its changes, and `/about`.
+- **Public site**: home page, search, one page per construction with a timeline of its
+  changes, and `/about`. Search combines filters (formula built from blocks, meaning,
+  change level, type, dates and more; every dropdown is filled from the current data)
+  with semantic search by free text. Every search is a shareable link.
 - **Annotation** (`/annotation/`, annotators and admins only): create a construction,
   or open an existing one, in a form with autosave and validation, then publish it.
   Visitors only ever see published constructions.
@@ -15,7 +17,10 @@ and corpus examples), and lets annotators add and edit constructions.
 | Path | What it is |
 |---|---|
 | `app/main/` | home page, `/about`, `/api/constructions` |
-| `app/search/` | search form and query builder, construction page, timeline plot, semantic search |
+| `app/search/engine.py` | search: URL parameters → validated query → results |
+| `app/search/formula_search.py` | formula blocks: parsing formulas (optional groups, alternatives), matching, block vocabulary |
+| `app/search/vocab.py` | dropdown vocabularies (meanings, syntactic functions…) from messy cells |
+| `app/search/` (other) | construction page, timeline plot, semantic search |
 | `app/search/visibility.py` | who sees unpublished constructions (staff only) |
 | `app/annotation/` | annotation routes, form data model + validation (`form_data.py`), publishing (`publish.py`), taxonomy (`constants.py`) |
 | `app/annotation/llm.py`, `parser.py` | LLM-assisted annotation; kept but switched off |

@@ -43,15 +43,6 @@ from app.search.search_form import (
     BootstrapStringField,
     BootstrapIntegerField,
 )
-from app.search.query_sqlalchemy import (
-    default_sqlquery,
-    SQLQuery,
-    SQLSubForm,
-    SQLTokensQuery,
-)
-from app.search.routes import (
-    group_rows_by_construction,
-)
 from app.search.visibility import only_visible, visible_unique
 
 from app.debug_log import make_debug
@@ -110,10 +101,8 @@ def main():
 
             if len(ids) == 1:
                 return redirect(url_for("search.construction", index=ids[0]))
-            # Not an exact name: fall back to the search page
-            return redirect(url_for(
-                "search.search", **{"construction-formula": queried_name}
-            ))
+            # Not an exact name: search names containing the text
+            return redirect(url_for("search.search", name=queried_name))
 
     return render_template(
         'main.html', title='Главная',
