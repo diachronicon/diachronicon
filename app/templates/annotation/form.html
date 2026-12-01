@@ -1,0 +1,786 @@
+{% extends "layout.html" %}
+
+{% set readonly = not draft.is_editable %}
+
+{% block head_links %}
+<meta name="csrf-token" content="{{ csrf_token() }}">
+<style>
+.annotation-header { background: var(--bs-body-bg, #fff); border-bottom: 1px solid #dee2e6; z-index: 100; padding: .5rem 0; }
+.annotation-section { background: #fff; border: 1px solid #dee2e6; border-radius: .5rem; padding: 1.25rem 1.5rem; margin-bottom: 1.25rem; }
+.annotation-section h4 { font-size: 1rem; font-weight: 600; margin-bottom: 1rem; color: #495057; text-transform: uppercase; letter-spacing: .04em; }
+.change-row { border: 1px solid #dee2e6; border-radius: .5rem; padding: 1rem; margin-bottom: .9rem; background: #f8f9fa; scroll-margin-top: 6rem; }
+.change-row-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: .75rem; }
+.change-num-badge { font-weight: 600; font-size: .95rem; }
+.constraint-row { border: 1px solid #ced4da; border-radius: .375rem; padding: .6rem .75rem; margin-bottom: .5rem; background: #fff; }
+.field-group label { font-size: .82rem; font-weight: 500; color: #6c757d; margin-bottom: .2rem; }
+.field-hint { font-size: .75rem; color: #6c757d; margin-top: .2rem; }
+.previous-list { display: flex; flex-wrap: wrap; gap: .25rem .9rem; min-height: 1.9rem; align-items: center; }
+.previous-list .form-check { margin: 0; }
+.previous-list .form-check-label { font-size: .85rem; }
+.save-indicator { font-size: .8rem; }
+.save-indicator.saving { color: #6c757d; }
+.save-indicator.saved  { color: #198754; }
+.save-indicator.error  { color: #dc3545; }
+.issues-panel li { cursor: pointer; }
+.issues-panel li:hover { text-decoration: underline; }
+.is-warning { border-color: #ffc107 !important; }
+.llm-section { background: #f0f4ff; border-color: #c5d3f0; }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="container-fluid px-3 px-md-4 mt-3 mb-5">
+
+    {# ── Sticky header ────────────────────────────────────────────────────── #}
+    <div class="annotation-header sticky-top px-1 mb-3">
+        <div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
+            <div class="d-flex align-items-center gap-3 flex-wrap">
+                <a href="{{ url_for('annotation.index') }}" class="text-muted text-decoration-none small">← Аннотирование</a>
+                <span class="small">
+                    Черновик #{{ draft.id }} ·
+                    {% if draft.construction_id %}
+                        правка конструкции
+                        <a href="{{ url_for('search.construction', index=draft.construction_id) }}">#{{ draft.construction_id }}</a>
+                    {% else %}
+                        новая конструкция
+                    {% endif %}
+                    {% if current_user.role == 'admin' and draft.annotator_id != current_user.id %}
+                        · {{ draft.annotator.username }}
+                    {% endif %}
+                </span>
+                {% if draft.status == 'published' %}
+                    <span class="badge bg-success">опубликовано</span>
+                {% elif draft.status == 'submitted' %}
+                    <span class="badge bg-info text-dark">на проверке</span>
+                {% else %}
+                    <span class="badge bg-warning text-dark">черновик</span>
+                {% endif %}
+                <span class="save-indicator" id="save-indicator"></span>
+            </div>
+            {% if not readonly %}
+            <div class="d-flex gap-2">
+                <button type="button" class="btn btn-sm btn-outline-secondary" id="btn-save">Сохранить</button>
+                <button type="button" class="btn btn-sm btn-primary" id="btn-submit">
+                    {{ 'Отправить на проверку' if require_review else 'Опубликовать' }}
+                </button>
+            </div>
+            {% endif %}
+        </div>
+    </div>
+
+    {% if draft.status == 'published' %}
+    <div class="alert alert-success">
+        Черновик опубликован {{ draft.published_at.strftime('%d.%m.%Y %H:%M') if draft.published_at else '' }}
+        как <a href="{{ url_for('search.construction', index=draft.construction_id) }}">конструкция #{{ draft.construction_id }}</a>.
+        Это запись истории, она только для чтения. Чтобы изменить конструкцию, нажмите
+        <a href="{{ url_for('annotation.edit_construction', construction_id=draft.construction_id) }}">«Редактировать»</a>.
+    </div>
+    {% elif draft.status == 'submitted' %}
+    <div class="alert alert-info">Черновик отправлен на проверку и пока доступен только для чтения.</div>
+    {% endif %}
+
+    {# ── Validation issues ───────────────────────────────────────────────── #}
+    <div id="issues-panel" class="issues-panel {{ 'd-none' if readonly }}">
+        <div id="errors-box" class="alert alert-danger py-2 d-none">
+            <strong class="small">Перед публикацией исправьте:</strong>
+            <ul class="mb-0 small" id="errors-list"></ul>
+        </div>
+        <div id="warnings-box" class="alert alert-warning py-2 d-none">
+            <strong class="small">Обратите внимание (публикации не мешает):</strong>
+            <ul class="mb-0 small" id="warnings-list"></ul>
+        </div>
+    </div>
+
+    <form id="annotation-form" autocomplete="off" onsubmit="return false;">
+    <fieldset {{ 'disabled' if readonly }}>
+
+        {# ── Construction ─────────────────────────────────────────────────── #}
+        <div class="annotation-section">
+            <h4>Конструкция</h4>
+            <div class="row g-3">
+                <div class="col-md-6 field-group">
+                    <label for="f-name">Название *</label>
+                    <input type="text" id="f-name" data-field="name" maxlength="200"
+                           class="form-control form-control-sm" placeholder="напр. пруд пруди">
+                </div>
+                <div class="col-md-6 field-group">
+                    <label for="f-formula">Формула *</label>
+                    <input type="text" id="f-formula" data-field="formula" maxlength="200"
+                           class="form-control form-control-sm font-monospace"
+                           placeholder="напр. N-Gen.Pl Cop (хоть) пруд пруди">
+                    <div class="field-hint">Необязательные элементы в скобках; варианты через «/».</div>
+                </div>
+                <div class="col-md-6 field-group">
+                    <label for="f-meaning">Значение (в последний период)</label>
+                    <input type="text" id="f-meaning" data-field="contemporary_meaning" maxlength="400"
+                           class="form-control form-control-sm" placeholder="напр. large quantity">
+                </div>
+                <div class="col-md-6 field-group">
+                    <label for="f-variation">Варианты</label>
+                    <input type="text" id="f-variation" data-field="variation" maxlength="400"
+                           class="form-control form-control-sm">
+                </div>
+            </div>
+
+            <hr class="my-3">
+            <div class="row g-3">
+                <div class="col-md-4 field-group">
+                    <label for="f-synt-fn">Синт. функция якоря</label>
+                    <div class="select-or-other" data-field="synt_function_of_anchor" id="f-synt-fn"></div>
+                </div>
+                <div class="col-md-4 field-group">
+                    <label for="f-anchor-schema">Схема якоря</label>
+                    <input type="text" id="f-anchor-schema" data-field="anchor_schema" maxlength="200"
+                           class="form-control form-control-sm font-monospace" placeholder="PART N-Acc V-Imper.Sg">
+                </div>
+                <div class="col-md-4 field-group">
+                    <label for="f-anchor-ru">Якорь (рус.)</label>
+                    <input type="text" id="f-anchor-ru" data-field="anchor_ru" maxlength="200"
+                           class="form-control form-control-sm" placeholder="хоть пруд-Acc прудить-Imper.Sg">
+                </div>
+                <div class="col-md-4 field-group">
+                    <label for="f-anchor-eng">Якорь (глоссы)</label>
+                    <input type="text" id="f-anchor-eng" data-field="anchor_eng" maxlength="200"
+                           class="form-control form-control-sm" placeholder="even pond-Acc pond-Imper.Sg">
+                </div>
+                <div class="col-md-4 field-group">
+                    <label class="d-block">&nbsp;</label>
+                    <div class="form-check mt-1">
+                        <input class="form-check-input" type="checkbox" id="f-in-constructicon" data-field="in_rus_constructicon">
+                        <label class="form-check-label" for="f-in-constructicon">Есть в Русском конструктиконе</label>
+                    </div>
+                </div>
+                <div class="col-md-4 field-group" id="constructicon-id-group">
+                    <label for="f-constructicon-id">ID в конструктиконе</label>
+                    <input type="number" id="f-constructicon-id" data-field="rus_constructicon_id"
+                           class="form-control form-control-sm" min="1">
+                </div>
+            </div>
+
+            <hr class="my-3">
+            <div class="row g-3">
+                <div class="col-md-2 field-group">
+                    <label for="f-group-number">Номер группы</label>
+                    <input type="text" id="f-group-number" data-field="group_number" maxlength="20"
+                           class="form-control form-control-sm">
+                </div>
+                <div class="col-md-5 field-group">
+                    <label for="f-sample">Размеченная выборка (ссылка)</label>
+                    <input type="text" id="f-sample" data-field="annotated_sample" maxlength="400"
+                           class="form-control form-control-sm">
+                </div>
+                <div class="col-md-5 field-group">
+                    <label for="f-term-paper">Курсовая работа (ссылка)</label>
+                    <input type="text" id="f-term-paper" data-field="term_paper" maxlength="400"
+                           class="form-control form-control-sm">
+                </div>
+            </div>
+        </div>
+
+        {% if llm_enabled and not readonly %}
+        {# ── LLM (only when ANNOTATION_LLM_ENABLED) ───────────────────────── #}
+        <div class="annotation-section llm-section">
+            <h4>Автоаннотирование</h4>
+            <div class="row g-2 align-items-end">
+                <div class="col-md-2 field-group">
+                    <label for="llm-provider">Провайдер</label>
+                    <select id="llm-provider" class="form-select form-select-sm">
+                        <option value="openai">OpenAI</option>
+                        <option value="anthropic">Anthropic</option>
+                        <option value="gemini">Gemini</option>
+                    </select>
+                </div>
+                <div class="col-md-3 field-group">
+                    <label for="llm-model">Модель</label>
+                    <input type="text" id="llm-model" class="form-control form-control-sm" placeholder="по умолчанию">
+                </div>
+                <div class="col-md-5 field-group">
+                    <label for="llm-key">API-ключ (не сохраняется)</label>
+                    <input type="password" id="llm-key" class="form-control form-control-sm">
+                </div>
+                <div class="col-md-2">
+                    <button type="button" class="btn btn-sm btn-primary w-100" id="btn-llm">Аннотировать</button>
+                </div>
+                <div class="col-12 field-group">
+                    <label for="llm-notes">Корпусные данные и примечания</label>
+                    <textarea id="llm-notes" class="form-control form-control-sm" rows="4"></textarea>
+                </div>
+            </div>
+            <div id="llm-message" class="small mt-2" style="white-space: pre-wrap"></div>
+        </div>
+        {% endif %}
+
+        {# ── Changes ──────────────────────────────────────────────────────── #}
+        <div class="annotation-section">
+            <h4>Изменения</h4>
+            <p class="small text-muted mb-3">
+                Каждое изменение — этап истории конструкции. Порядок карточек не важен:
+                хронологию задают «предшествующие изменения» (как столбец former change).
+                Если два изменения произошли одновременно, у них один предшественник,
+                а у следующего этапа отмечены оба.
+            </p>
+            <div id="changes-container"></div>
+            {% if not readonly %}
+            <button type="button" class="btn btn-sm btn-outline-primary mt-1" id="btn-add-change">+ Добавить изменение</button>
+            {% endif %}
+        </div>
+
+    </fieldset>
+    </form>
+</div>
+
+{# ── Change card template ──────────────────────────────────────────────── #}
+<template id="change-row-tpl">
+    <div class="change-row">
+        <div class="change-row-header">
+            <span class="change-num-badge">Изменение <span class="change-num"></span></span>
+            {% if not readonly %}
+            <button type="button" class="btn btn-sm btn-outline-danger btn-remove-change">✕ Удалить</button>
+            {% endif %}
+        </div>
+        <div class="row g-2">
+            <div class="col-md-6 field-group">
+                <label>Формула на этом этапе</label>
+                <input type="text" data-field="stage" maxlength="400"
+                       class="form-control form-control-sm font-monospace" placeholder="напр. хоть пруд пруди">
+            </div>
+            <div class="col-md-6 field-group">
+                <label>Предшествующие изменения (former change)</label>
+                <div class="previous-list" data-field="previous"></div>
+            </div>
+
+            <div class="col-md-3 field-group">
+                <label>Уровень *</label>
+                <select data-field="level" class="form-select form-select-sm">
+                    <option value="">—</option>
+                    {% for level, label in level_labels.items() %}
+                    <option value="{{ level }}">{{ label }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="col-md-4 field-group">
+                <label>Тип изменения *</label>
+                <div class="select-or-other" data-field="type_of_change"></div>
+            </div>
+            <div class="col-md-5 field-group">
+                <label>Подтип изменения</label>
+                <div class="select-or-other" data-field="subtype_of_change"></div>
+                <div class="field-hint subtype-description"></div>
+            </div>
+
+            <div class="col-md-3 field-group">
+                <label>Первое вхождение (год)</label>
+                <input type="text" data-field="first_attested" maxlength="20"
+                       class="form-control form-control-sm" placeholder="1829, 1851-1860">
+            </div>
+            <div class="col-md-3 field-group">
+                <label>Последнее вхождение (год)</label>
+                <input type="text" data-field="last_attested" maxlength="20"
+                       class="form-control form-control-sm" placeholder="2019">
+            </div>
+            <div class="col-md-6"></div>
+            <div class="col-md-6 field-group">
+                <label>Пример первого вхождения</label>
+                <textarea data-field="first_example" class="form-control form-control-sm" rows="3"></textarea>
+                <div class="field-hint">Выделите конструкцию двумя звёздочками: **пруд пруди**</div>
+            </div>
+            <div class="col-md-6 field-group">
+                <label>Пример последнего вхождения</label>
+                <textarea data-field="last_example" class="form-control form-control-sm" rows="3"></textarea>
+            </div>
+            <div class="col-12 field-group">
+                <label>Комментарий</label>
+                <textarea data-field="comment" class="form-control form-control-sm" rows="2"></textarea>
+            </div>
+        </div>
+
+        <div class="mt-3">
+            <div class="d-flex justify-content-between align-items-center mb-2">
+                <small class="text-muted fw-bold">Ограничения</small>
+                {% if not readonly %}
+                <button type="button" class="btn btn-sm btn-outline-secondary btn-add-constraint"
+                        style="font-size:.75rem;padding:.15rem .5rem">+ Ограничение</button>
+                {% endif %}
+            </div>
+            <div class="constraints-container"></div>
+        </div>
+    </div>
+</template>
+
+<template id="constraint-row-tpl">
+    <div class="constraint-row">
+        <div class="row g-2">
+            <div class="col-md-3 field-group">
+                <label>Элемент</label>
+                <input type="text" data-cfield="element" maxlength="30" class="form-control form-control-sm">
+            </div>
+            <div class="col-md-4 field-group">
+                <label>Синтаксическое ограничение</label>
+                <input type="text" data-cfield="syntactic" maxlength="500" class="form-control form-control-sm">
+            </div>
+            <div class="col-md-4 field-group">
+                <label>Семантическое ограничение</label>
+                <input type="text" data-cfield="semantic" maxlength="500" class="form-control form-control-sm">
+            </div>
+            {% if not readonly %}
+            <div class="col-md-1 d-flex align-items-end">
+                <button type="button" class="btn btn-sm btn-outline-danger w-100 btn-remove-constraint">✕</button>
+            </div>
+            {% endif %}
+        </div>
+    </div>
+</template>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+'use strict';
+
+const READONLY       = {{ 'true' if readonly else 'false' }};
+const SAVE_URL       = {{ url_for('annotation.save',   draft_id=draft.id) | tojson }};
+const SUBMIT_URL     = {{ url_for('annotation.submit', draft_id=draft.id) | tojson }};
+const LLM_URL        = {{ url_for('annotation.llm',    draft_id=draft.id) | tojson }};
+const REQUIRE_REVIEW = {{ 'true' if require_review else 'false' }};
+const CSRF_TOKEN     = document.querySelector('meta[name="csrf-token"]').content;
+
+const TAXONOMY       = {{ taxonomy | tojson }};          // level → type → [subtypes]
+const SUBTYPE_DESC   = {{ subtype_descriptions | tojson }};
+const SYNT_FUNCTIONS = {{ synt_functions | tojson }};
+const INITIAL_DATA   = {{ form_data | tojson }};
+const INITIAL_ISSUES = {{ issues | tojson }};
+
+const OTHER = '__other__';
+const TOP_FIELDS = ['name', 'formula', 'contemporary_meaning', 'variation', 'anchor_schema',
+                    'anchor_ru', 'anchor_eng', 'group_number', 'annotated_sample', 'term_paper'];
+const CHANGE_TEXT_FIELDS = ['stage', 'first_attested', 'last_attested',
+                            'first_example', 'last_example', 'comment'];
+const form = document.getElementById('annotation-form');
+const container = document.getElementById('changes-container');
+
+// ── select-or-other widget ──────────────────────────────────────────────────
+// A <select> with the controlled vocabulary plus "другое…", which reveals a
+// free-text input. Existing data has values outside the vocabulary.
+function makeSelectOrOther(host) {
+    host.innerHTML = '';
+    const select = document.createElement('select');
+    select.className = 'form-select form-select-sm';
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'form-control form-control-sm mt-1 d-none';
+    input.placeholder = 'своё значение';
+    host.append(select, input);
+
+    host.setOptions = function (options) {
+        const current = host.getValue();
+        select.innerHTML = '';
+        const add = (value, label) => {
+            const o = document.createElement('option');
+            o.value = value; o.textContent = label;
+            select.appendChild(o);
+        };
+        add('', '—');
+        options.forEach(opt => add(opt, opt));
+        add(OTHER, 'другое…');
+        host.setValue(current);
+    };
+    host.getValue = function () {
+        return select.value === OTHER ? input.value.trim() : select.value;
+    };
+    host.setValue = function (value) {
+        value = value || '';
+        const known = Array.from(select.options).some(o => o.value === value && value !== OTHER);
+        if (!value || known) {
+            select.value = value;
+            input.value = '';
+            input.classList.add('d-none');
+        } else {
+            select.value = OTHER;
+            input.value = value;
+            input.classList.remove('d-none');
+        }
+    };
+    select.addEventListener('change', () => {
+        input.classList.toggle('d-none', select.value !== OTHER);
+        if (select.value === OTHER) input.focus();
+        host.dispatchEvent(new Event('value-change', {bubbles: true}));
+    });
+    input.addEventListener('input', () => host.dispatchEvent(new Event('value-change', {bubbles: true})));
+    host.setOptions([]);
+    return host;
+}
+
+// ── Construction-level fields ───────────────────────────────────────────────
+const syntFn = makeSelectOrOther(document.getElementById('f-synt-fn'));
+syntFn.setOptions(SYNT_FUNCTIONS);
+
+function fillConstruction(data) {
+    TOP_FIELDS.forEach(f => {
+        const el = form.querySelector(`[data-field="${f}"]`);
+        if (el) el.value = data[f] || '';
+    });
+    syntFn.setValue(data.synt_function_of_anchor);
+    document.getElementById('f-in-constructicon').checked = !!data.in_rus_constructicon;
+    document.getElementById('f-constructicon-id').value =
+        data.rus_constructicon_id != null ? data.rus_constructicon_id : '';
+    toggleConstructiconId();
+}
+
+function toggleConstructiconId() {
+    document.getElementById('constructicon-id-group').style.display =
+        document.getElementById('f-in-constructicon').checked ? '' : 'none';
+}
+document.getElementById('f-in-constructicon').addEventListener('change', toggleConstructiconId);
+
+// ── Change cards ────────────────────────────────────────────────────────────
+function changeRows() { return Array.from(container.querySelectorAll('.change-row')); }
+function nextNum() { return Math.max(0, ...changeRows().map(r => +r.dataset.num)) + 1; }
+
+function updateTypeOptions(row, keepValues) {
+    const level = row.querySelector('[data-field="level"]').value;
+    const typeW = row.querySelector('[data-field="type_of_change"]');
+    const subW  = row.querySelector('[data-field="subtype_of_change"]');
+    const types = level && TAXONOMY[level] ? Object.keys(TAXONOMY[level])
+                : [].concat(...Object.values(TAXONOMY).map(Object.keys));
+    const typeVal = typeW.getValue(), subVal = subW.getValue();
+    typeW.setOptions(types);
+    if (keepValues) typeW.setValue(typeVal);
+    updateSubtypeOptions(row, keepValues ? subVal : null);
+}
+
+function updateSubtypeOptions(row, subValue) {
+    const level = row.querySelector('[data-field="level"]').value;
+    const typeW = row.querySelector('[data-field="type_of_change"]');
+    const subW  = row.querySelector('[data-field="subtype_of_change"]');
+    const type  = typeW.getValue();
+    let subs = [];
+    Object.entries(TAXONOMY).forEach(([lvl, types]) => {
+        if (level && lvl !== level) return;
+        if (types[type]) subs = subs.concat(types[type]);
+    });
+    if (subValue === undefined) subValue = subW.getValue();
+    subW.setOptions(subs);
+    subW.setValue(subValue);
+    showSubtypeDescription(row);
+}
+
+function showSubtypeDescription(row) {
+    const sub = row.querySelector('[data-field="subtype_of_change"]').getValue();
+    row.querySelector('.subtype-description').textContent = SUBTYPE_DESC[sub] || '';
+}
+
+function stageLabel(row) {
+    const stage = row.querySelector('[data-field="stage"]').value.trim();
+    return stage.length > 28 ? stage.slice(0, 27) + '…' : stage;
+}
+
+// Rebuild every card's "previous changes" checkboxes, keeping the selection.
+function refreshPreviousLists() {
+    const rows = changeRows();
+    rows.forEach(row => {
+        const list = row.querySelector('[data-field="previous"]');
+        const selected = new Set(row._previous || []);
+        list.innerHTML = '';
+        const others = rows.filter(r => r !== row);
+        if (!others.length) {
+            list.innerHTML = '<span class="small text-muted">нет других изменений</span>';
+            return;
+        }
+        others.forEach(other => {
+            const num = +other.dataset.num;
+            const id = `prev-${row.dataset.num}-${num}`;
+            const wrap = document.createElement('div');
+            wrap.className = 'form-check form-check-inline';
+            const cb = document.createElement('input');
+            cb.type = 'checkbox'; cb.className = 'form-check-input'; cb.id = id;
+            cb.value = num; cb.checked = selected.has(num); cb.disabled = READONLY;
+            cb.addEventListener('change', () => {
+                row._previous = Array.from(list.querySelectorAll('input:checked')).map(c => +c.value);
+                scheduleSave();
+            });
+            const label = document.createElement('label');
+            label.className = 'form-check-label'; label.htmlFor = id;
+            const text = stageLabel(other);
+            label.textContent = text ? `${num} (${text})` : `${num}`;
+            wrap.append(cb, label);
+            list.appendChild(wrap);
+        });
+    });
+}
+
+function addConstraint(row, data) {
+    const frag = document.getElementById('constraint-row-tpl').content.cloneNode(true);
+    const cRow = frag.querySelector('.constraint-row');
+    ['element', 'syntactic', 'semantic'].forEach(f => {
+        cRow.querySelector(`[data-cfield="${f}"]`).value = (data && data[f]) || '';
+    });
+    const rm = cRow.querySelector('.btn-remove-constraint');
+    if (rm) rm.addEventListener('click', () => { cRow.remove(); scheduleSave(); });
+    row.querySelector('.constraints-container').appendChild(cRow);
+}
+
+function addChange(data) {
+    data = data || {};
+    const frag = document.getElementById('change-row-tpl').content.cloneNode(true);
+    const row = frag.querySelector('.change-row');
+    const num = data.num || nextNum();
+    row.dataset.num = num;
+    row.dataset.dbId = data.db_id || '';
+    row.id = `change-${num}`;
+    row._previous = (data.previous || []).map(Number);
+    row.querySelector('.change-num').textContent = num;
+
+    row.querySelectorAll('.select-or-other').forEach(makeSelectOrOther);
+    CHANGE_TEXT_FIELDS.forEach(f => {
+        row.querySelector(`[data-field="${f}"]`).value = data[f] || '';
+    });
+    const levelSel = row.querySelector('[data-field="level"]');
+    levelSel.value = data.level || '';
+    updateTypeOptions(row, false);
+    row.querySelector('[data-field="type_of_change"]').setValue(data.type_of_change);
+    updateSubtypeOptions(row, data.subtype_of_change || '');
+
+    levelSel.addEventListener('change', () => updateTypeOptions(row, true));
+    row.querySelector('[data-field="type_of_change"]').addEventListener('value-change',
+        () => updateSubtypeOptions(row));
+    row.querySelector('[data-field="subtype_of_change"]').addEventListener('value-change',
+        () => showSubtypeDescription(row));
+    row.querySelector('[data-field="stage"]').addEventListener('change', refreshPreviousLists);
+
+    (data.constraints || []).forEach(c => addConstraint(row, c));
+    const addC = row.querySelector('.btn-add-constraint');
+    if (addC) addC.addEventListener('click', () => addConstraint(row, null));
+
+    const rm = row.querySelector('.btn-remove-change');
+    if (rm) rm.addEventListener('click', () => {
+        if (!confirm(`Удалить изменение ${num}?`)) return;
+        row.remove();
+        changeRows().forEach(r => { r._previous = (r._previous || []).filter(p => p !== num); });
+        refreshPreviousLists();
+        scheduleSave();
+    });
+
+    container.appendChild(row);
+    return row;
+}
+
+// ── Serialisation ───────────────────────────────────────────────────────────
+function serializeForm() {
+    const data = {};
+    TOP_FIELDS.forEach(f => { data[f] = form.querySelector(`[data-field="${f}"]`).value; });
+    data.synt_function_of_anchor = syntFn.getValue();
+    data.in_rus_constructicon = document.getElementById('f-in-constructicon').checked;
+    const idVal = document.getElementById('f-constructicon-id').value;
+    data.rus_constructicon_id = idVal === '' ? null : parseInt(idVal, 10);
+    data.changes = changeRows().map(row => {
+        const ch = {
+            num: +row.dataset.num,
+            db_id: row.dataset.dbId ? +row.dataset.dbId : null,
+            previous: row._previous || [],
+            level: row.querySelector('[data-field="level"]').value,
+            type_of_change: row.querySelector('[data-field="type_of_change"]').getValue(),
+            subtype_of_change: row.querySelector('[data-field="subtype_of_change"]').getValue(),
+            constraints: [],
+        };
+        CHANGE_TEXT_FIELDS.forEach(f => { ch[f] = row.querySelector(`[data-field="${f}"]`).value; });
+        row.querySelectorAll('.constraint-row').forEach(cRow => {
+            const c = {};
+            ['element', 'syntactic', 'semantic'].forEach(f => {
+                c[f] = cRow.querySelector(`[data-cfield="${f}"]`).value;
+            });
+            ch.constraints.push(c);
+        });
+        return ch;
+    });
+    return data;
+}
+
+function loadForm(data) {
+    fillConstruction(data);
+    container.innerHTML = '';
+    (data.changes || []).forEach(ch => addChange(ch));
+    refreshPreviousLists();
+}
+
+// ── Validation issues ───────────────────────────────────────────────────────
+const FIELD_IDS = {
+    name: 'f-name', formula: 'f-formula', contemporary_meaning: 'f-meaning',
+    variation: 'f-variation', synt_function_of_anchor: 'f-synt-fn',
+    anchor_schema: 'f-anchor-schema', anchor_ru: 'f-anchor-ru', anchor_eng: 'f-anchor-eng',
+    rus_constructicon_id: 'f-constructicon-id', group_number: 'f-group-number',
+    annotated_sample: 'f-sample', term_paper: 'f-term-paper',
+};
+
+function issueTarget(issue) {
+    if (issue.change != null) {
+        const row = document.getElementById(`change-${issue.change}`);
+        if (!row) return null;
+        if (issue.constraint != null) {
+            const cRow = row.querySelectorAll('.constraint-row')[issue.constraint];
+            return cRow ? cRow.querySelector(`[data-cfield="${issue.field}"]`) : row;
+        }
+        const el = issue.field && row.querySelector(`[data-field="${issue.field}"]`);
+        return (el && el.querySelector('select')) || el || row;
+    }
+    if (issue.field === 'changes') return container;
+    const el = document.getElementById(FIELD_IDS[issue.field] || '');
+    return (el && el.querySelector && el.querySelector('select')) || el;
+}
+
+function renderIssues(issues) {
+    if (READONLY) return;
+    form.querySelectorAll('.is-invalid, .is-warning').forEach(el => el.classList.remove('is-invalid', 'is-warning'));
+    [['errors', 'is-invalid'], ['warnings', 'is-warning']].forEach(([kind, cls]) => {
+        const list = document.getElementById(`${kind}-list`);
+        const box = document.getElementById(`${kind}-box`);
+        const items = (issues && issues[kind]) || [];
+        list.innerHTML = '';
+        items.forEach(issue => {
+            const li = document.createElement('li');
+            li.textContent = (issue.change != null ? `Изменение ${issue.change}: ` : '') + issue.message;
+            const target = issueTarget(issue);
+            if (target) {
+                if (target.classList && (target.matches('input, select, textarea'))) target.classList.add(cls);
+                li.addEventListener('click', () => {
+                    target.scrollIntoView({behavior: 'smooth', block: 'center'});
+                    if (target.focus) target.focus({preventScroll: true});
+                });
+            }
+            list.appendChild(li);
+        });
+        box.classList.toggle('d-none', !items.length);
+    });
+}
+
+// ── Saving ──────────────────────────────────────────────────────────────────
+let saveTimer = null;
+let dirty = false;
+
+function setSaveStatus(cls, text) {
+    const el = document.getElementById('save-indicator');
+    el.className = `save-indicator ${cls}`;
+    el.textContent = text;
+}
+
+function jsonPost(url, data) {
+    return fetch(url, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json', 'X-CSRFToken': CSRF_TOKEN},
+        body: JSON.stringify(data),
+        credentials: 'same-origin',
+    });
+}
+
+function scheduleSave() {
+    if (READONLY) return;
+    dirty = true;
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(performSave, 1500);
+    setSaveStatus('saving', 'есть несохранённые изменения…');
+}
+
+async function performSave() {
+    clearTimeout(saveTimer);
+    setSaveStatus('saving', 'сохранение…');
+    try {
+        const resp = await jsonPost(SAVE_URL, serializeForm());
+        const body = await resp.json().catch(() => ({}));
+        if (resp.ok) {
+            dirty = false;
+            setSaveStatus('saved', `сохранено в ${body.updated_at}`);
+            renderIssues(body);
+            return true;
+        }
+        setSaveStatus('error', body.error || `ошибка сохранения (${resp.status})`);
+    } catch (e) {
+        setSaveStatus('error', 'нет связи с сервером, изменения не сохранены');
+    }
+    return false;
+}
+
+async function submitAnnotation() {
+    const question = REQUIRE_REVIEW
+        ? 'Отправить черновик на проверку? До проверки его нельзя будет менять.'
+        : 'Опубликовать? Конструкция сразу станет видна посетителям сайта.';
+    if (!confirm(question)) return;
+    const btn = document.getElementById('btn-submit');
+    btn.disabled = true;
+    clearTimeout(saveTimer);
+    try {
+        const resp = await jsonPost(SUBMIT_URL, serializeForm());
+        const body = await resp.json().catch(() => ({}));
+        if (resp.ok && body.redirect) {
+            dirty = false;
+            window.location.href = body.redirect;
+            return;
+        }
+        if (resp.status === 422) {
+            dirty = false;
+            setSaveStatus('saved', 'сохранено, но есть ошибки');
+            renderIssues(body);
+            document.getElementById('issues-panel').scrollIntoView({behavior: 'smooth'});
+        } else {
+            alert(body.error || `Ошибка ${resp.status}`);
+        }
+    } catch (e) {
+        alert('Нет связи с сервером: ' + e.message);
+    }
+    btn.disabled = false;
+}
+
+// ── LLM (only rendered when enabled) ────────────────────────────────────────
+const llmBtn = document.getElementById('btn-llm');
+if (llmBtn) llmBtn.addEventListener('click', async () => {
+    const msg = document.getElementById('llm-message');
+    msg.textContent = 'Запрос к модели…';
+    llmBtn.disabled = true;
+    try {
+        const resp = await jsonPost(LLM_URL, {
+            provider: document.getElementById('llm-provider').value,
+            model: document.getElementById('llm-model').value.trim() || null,
+            api_key: document.getElementById('llm-key').value.trim(),
+            notes: document.getElementById('llm-notes').value.trim(),
+            form_data: serializeForm(),
+        });
+        const body = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+            msg.textContent = (body.error || `Ошибка ${resp.status}`) +
+                (body.raw_report ? '\n\n' + body.raw_report.slice(0, 800) : '');
+            return;
+        }
+        loadForm(body.data);
+        msg.textContent = 'Форма заполнена. Проверьте результат.';
+        scheduleSave();
+    } catch (e) {
+        msg.textContent = 'Нет связи с сервером: ' + e.message;
+    } finally {
+        llmBtn.disabled = false;
+    }
+});
+
+// ── Wiring ──────────────────────────────────────────────────────────────────
+loadForm(INITIAL_DATA);
+renderIssues(INITIAL_ISSUES);
+
+if (!READONLY) {
+    form.addEventListener('input', scheduleSave);
+    form.addEventListener('change', scheduleSave);
+    form.addEventListener('value-change', scheduleSave);
+    document.getElementById('btn-save').addEventListener('click', performSave);
+    document.getElementById('btn-submit').addEventListener('click', submitAnnotation);
+    document.getElementById('btn-add-change').addEventListener('click', () => {
+        const row = addChange(null);
+        refreshPreviousLists();
+        row.scrollIntoView({behavior: 'smooth', block: 'start'});
+        scheduleSave();
+    });
+    window.addEventListener('beforeunload', e => {
+        if (dirty) { e.preventDefault(); e.returnValue = ''; }
+    });
+    {% if draft.updated_at %}
+    setSaveStatus('saved', 'сохранено в {{ draft.updated_at.strftime("%H:%M:%S") }}');
+    {% endif %}
+}
+})();
+</script>
+{% endblock %}

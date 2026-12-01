@@ -1,0 +1,16 @@
+.git
+.github
+.idea
+.pytest_cache
+**/__pycache__
+**/*.pyc
+logs
+instance
+*.db
+!diachronicon.db
+*.xlsx
+*.sqbpro
+*.zip
+.env
+.env.*
+docker-compose.override.yml

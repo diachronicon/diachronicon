@@ -46,15 +46,11 @@
 
                         {% if current_user.role in ('annotator', 'admin') %}
                             <li class="nav-item">
-                                <a class="nav-link" href="#">Аннотирование</a>
+                                <a class="nav-link" href="{{ url_for('annotation.index') }}">Аннотирование</a>
                             </li>
                         {% endif %}
 
-                        {% if current_user.role == 'admin' %}
-                            <li class="nav-item">
-                                <a class="nav-link" href="#">Админ</a>
-                            </li>
-                        {% endif %}
+                        {# Admin pages (review queue) are a planned follow-up #}
 
                         <li class="nav-item dropdown">
                             <a class="nav-link dropdown-toggle" href="#"

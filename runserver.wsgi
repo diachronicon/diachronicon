@@ -1,3 +1,1 @@
-from app import create_app, db_session
-
-application = create_app()
+from runserver import app as application  # noqa: F401  (mod_wsgi entry point)

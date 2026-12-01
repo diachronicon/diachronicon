@@ -58,6 +58,8 @@ class DataList:
             self.with_atrr_options = with_attr_options
             self.are_options_attr = True
         elif literal_options is not None:
+            # A callable is evaluated at render time, so the options come from
+            # the current database instead of the one seen at import time.
             self.literal_options = literal_options
             self.are_options_attr = False
         else:
@@ -78,8 +80,11 @@ class DataList:
                 atrrs_str = widgets_html_params(**opt)
                 option_htmls.append(f"<option {atrrs_str}></option>")
         else:
-            for opt in self.literal_options:
-                option_htmls.append(f'<option value="{opt}"></option>')
+            options = self.literal_options
+            if callable(options):
+                options = options()
+            for opt in options:
+                option_htmls.append(f'<option value="{escape(opt)}"></option>')
 
         # opening recieves indent in parent `str.join()`
         datalist_opening = f'<datalist id="{self.id}">'

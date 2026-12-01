@@ -1,356 +1,197 @@
-"""app/search/routes.py
+"""/search/ — construction search.
 
-Search routes for the Diachronicon.
-
-Two search modes are supported:
-  Exact search  — structured filters via SQLQuery (formula, level, dates, etc.)
-  Semantic search — free-text query embedded with sentence-transformers,
-                    scored by cosine similarity against ConstructionEmbedding.
-  Hybrid        — semantic pre-filtering combined with exact SQL constraints.
-
-The active route is GET/POST /search/ backed by the SingleForm WTForms class.
-Results are passed to search_2.html together with a `search_mode` string so
-the template can label what kind of results are shown.
+Filters, dropdown vocabularies and example queries. The query logic lives in
+app/search/engine.py, formula blocks in app/search/formula_search.py.
 """
 from __future__ import annotations
 
+import collections
 import logging
 import typing as T
-from datetime import datetime
 
-import wtforms
-import wtforms.validators
-from flask import current_app, render_template, request
-from flask_wtf import FlaskForm
+from flask import current_app, render_template, request, url_for
 from sqlalchemy import select
 
-from app.models import (
-    Change,
-    Construction,
-    ConstructionEmbedding,
-    DBModel,
-    FormulaElement,
-    GeneralInfo,
-)
+from app.models import Change, Construction, GeneralInfo
 from app.search import bp
-from app.search.query_sqlalchemy import SQLQuery, default_sqlquery
-from app.search.search_form import (
-    BootstrapIntegerField,
-    BootstrapStringField,
-    BoostrapSelectField,
-    DataList,
-)
-from app.utils import find_unique
-from app.models import SYNT_FUNCTION_OF_ANCHOR_VALUES, UNKNOWN_SYNT_FUNCTION_OF_ANCHOR
+from app.search import engine
+from app.search import formula_search as fs
+from app.search.visibility import only_visible
+from app.search.vocab import label_options, plain_options
 
 logger = logging.getLogger(f"diachronicon.{__name__}")
 
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-def group_rows_by_construction(rows) -> T.Dict:
-    result: T.Dict = {}
-    for row in rows:
-        result.setdefault(row["id"], []).append(row)
-    return result
-
-
-def _has_exact_filters(form_data: T.Dict) -> bool:
-    """Return True if any exact-search field in the form is non-empty."""
-    skip = {"csrf_token", "semantic_query"}
-
-    def _check(d):
-        if isinstance(d, dict):
-            return any(
-                bool(v) and k not in skip
-                for k, v in d.items()
-                if not isinstance(v, (dict, list))
-            ) or any(_check(v) for v in d.values() if isinstance(v, (dict, list)))
-        if isinstance(d, list):
-            return any(_check(item) for item in d)
-        return False
-
-    return _check(form_data)
-
-
-# ---------------------------------------------------------------------------
-# WTForms form classes
-# ---------------------------------------------------------------------------
-
-class ConstructionForm(FlaskForm):
-    """Exact filters that map to Construction / GeneralInfo columns."""
-
-    semantic_query = BootstrapStringField(
-        label="Поиск по смыслу",
-        description="Свободный текст — ищет по близости значения",
-    )
-
-    formula = BootstrapStringField(label="Формула")
-
-    _meaning_datalist_id = "meaning_values"
-    _meaning_values = find_unique(Construction, "contemporary_meaning")
-    _meaning_datalist = DataList(id=_meaning_datalist_id,
-                                 literal_options=_meaning_values)
-    contemporary_meaning = BootstrapStringField(
-        label="Значение",
-        render_kw=dict(
-            div_extra_contents=[_meaning_datalist],
-            list=_meaning_datalist_id,
-        ),
-        description="значение конструкции в последний период",
-    )
-
-    in_rus_constructicon = BoostrapSelectField(
-        label="Есть в конструктиконе?",
-        choices=[
-            ("", "Есть в конструктиконе?"),
-            ("True", "Да"),
-            ("False", "Нет"),
-        ],
-        render_kw=dict(selected=""),
-        coerce=lambda val: val == "True",
-    )
-
-    num_changes__from = BootstrapIntegerField(
-        label="Количество изменений (от)",
-        validators=[wtforms.validators.Optional(strip_whitespace=True)],
-    )
-    num_changes__to = BootstrapIntegerField(
-        label="Количество изменений (до)",
-        validators=[wtforms.validators.Optional(strip_whitespace=True)],
-    )
+# Example searches shown on the page. Each one must find something in the
+# current data (checked by app/tests/test_search.py).
+EXAMPLES: T.List[T.Dict[str, T.Any]] = [
+    {
+        'title': 'Формула: NP + Cop + слово',
+        'hint': 'именная группа (в любом падеже), связка и любое слово подряд',
+        'params': {'formula': ['NP', 'Cop', '=*']},
+    },
+    {
+        'title': 'Формула: NP-Gen.Pl … «пруд»',
+        'hint': 'блоки в этом порядке, между ними могут быть другие элементы',
+        'params': {'formula': ['NP-Gen.Pl', '=пруд']},
+    },
+    {
+        'title': 'Слово «ни» в формуле',
+        'hint': 'блок-слово: конструкции с отрицательной частицей',
+        'params': {'formula': ['=ни']},
+    },
+    {
+        'title': 'Формула целиком: «ни» + слово',
+        'hint': 'вся формула из двух элементов: «ни» и любое слово',
+        'params': {'formula': ['=ни', '=*'], 'formula_mode': 'whole'},
+    },
+    {
+        'title': 'Метафора после 1900 года',
+        'hint': 'семантическое изменение, подтип metaphor, первое вхождение с 1900',
+        'params': {'c1_level': 'sem', 'c1_subtype': 'metaphor', 'c1_first_from': '1900'},
+    },
+    {
+        'title': 'Идиоматический источник → синтаксическое изменение',
+        'hint': 'два условия: первый этап — idiomatic source, и есть синтаксическое изменение',
+        'params': {'c1_pos': 'first', 'c1_subtype': 'idiomatic source', 'c2_level': 'synt'},
+    },
+    {
+        'title': 'Стали предикатом',
+        'hint': 'подтип изменения new syntactic role: predicate',
+        'params': {'c1_subtype': 'new syntactic role: predicate'},
+    },
+    {
+        'title': 'Значение: Minimizer (все)',
+        'hint': 'класс значений вместе с подклассами (Minimizer: Absence, …)',
+        'params': {'meaning': 'Minimizer'},
+    },
+    {
+        'title': 'В конструктиконе, от 5 изменений',
+        'hint': 'есть в Русском конструктиконе и не меньше пяти изменений',
+        'params': {'constructicon': 'yes', 'nch_from': '5'},
+    },
+    {
+        'title': 'По смыслу: «очень много»',
+        'hint': 'свободный текст, ранжирование по близости значения',
+        'params': {'q': 'очень много'},
+    },
+]
 
 
-class AnchorForm(FlaskForm):
-    """Exact filters on anchor / syntactic-function fields."""
-
-    _synt_functions_anchor = [
-        v for v in SYNT_FUNCTION_OF_ANCHOR_VALUES
-        if v != UNKNOWN_SYNT_FUNCTION_OF_ANCHOR
-    ]
-    _synt_functions_datalist_id = "synt_function_of_anchor_values"
-    _synt_functions_datalist = DataList(
-        id=_synt_functions_datalist_id,
-        literal_options=_synt_functions_anchor,
-    )
-
-    synt_function_of_anchor = BootstrapStringField(
-        label="Синт. функция якоря",
-        render_kw=dict(
-            div_extra_contents=[_synt_functions_datalist],
-            list=_synt_functions_datalist_id,
-        ),
-    )
-
-    anchor_schema = BootstrapStringField(label="Схема якоря")
-    anchor_ru = BootstrapStringField(label="Якорь (рус.)")
-
-    anchor_length__from = BootstrapIntegerField(
-        label="Длина якоря (от)",
-        validators=[wtforms.validators.Optional(strip_whitespace=True)],
-    )
-    anchor_length__to = BootstrapIntegerField(
-        label="Длина якоря (до)",
-        validators=[wtforms.validators.Optional(strip_whitespace=True)],
-    )
+def search_url(**params) -> str:
+    """URL of a search; list values become repeated parameters."""
+    return url_for('search.search', **{k: v for k, v in params.items() if v not in (None, '', [])})
 
 
-class ChangeForm(FlaskForm):
-    """Exact filters on individual Change records."""
-
-    formula = BootstrapStringField(label="Формула на этом этапе", name="stage")
-
-    _stages_datalist_id = "stage_numbers"
-    _stages_datalist = DataList(
-        id=_stages_datalist_id,
-        with_attr_options=[
-            {"label": "первый", "value": 1},
-            {"label": "последний", "value": -1},
-            {"label": "предпоследний", "value": -2},
-        ],
-    )
-    stage_abs = BootstrapIntegerField(
-        label="Этап в истории конструкции",
-        render_kw=dict(div_extra_contents=[_stages_datalist],
-                       list=_stages_datalist_id),
-        validators=[wtforms.validators.Optional(strip_whitespace=True)],
-    )
-
-    level = BoostrapSelectField(
-        label="Уровень изменения",
-        choices=[
-            ("", "Уровень изменения?"),
-            ("synt", "Синтаксическое"),
-            ("sem", "Семантическое"),
-            ("source", "Источник"),
-        ],
-    )
-
-    _type_datalist_id = "types_of_change_values"
-    _types_of_change = find_unique(Change, "type_of_change")
-    _type_datalist = DataList(id=_type_datalist_id,
-                              literal_options=_types_of_change)
-    type_of_change = BootstrapStringField(
-        label="Тип изменения",
-        render_kw=dict(div_extra_contents=[_type_datalist],
-                       list=_type_datalist_id),
-    )
-
-    _subtype_datalist_id = "subtypes_of_change_values"
-    _subtypes_of_change = find_unique(Change, "subtype_of_change")
-    _subtype_datalist = DataList(id=_subtype_datalist_id,
-                                 literal_options=_subtypes_of_change)
-    subtype_of_change = BootstrapStringField(
-        label="Подтип изменения",
-        render_kw=dict(div_extra_contents=[_subtype_datalist],
-                       list=_subtype_datalist_id),
-    )
-
-    duration__from = BootstrapIntegerField(
-        label="Длительность от (лет)",
-        validators=[wtforms.validators.Optional(strip_whitespace=True)],
-    )
-    duration__to = BootstrapIntegerField(
-        label="Длительность до (лет)",
-        validators=[wtforms.validators.Optional(strip_whitespace=True)],
-    )
-
-    first_attested__from = BootstrapIntegerField(
-        label="Первое вхождение от (год)",
-        validators=[wtforms.validators.Optional(strip_whitespace=True)],
-    )
-    first_attested__to = BootstrapIntegerField(
-        label="Первое вхождение до (год)",
-        validators=[wtforms.validators.Optional(strip_whitespace=True)],
-    )
-
-    last_attested__from = BootstrapIntegerField(
-        label="Последнее вхождение от (год)",
-        validators=[wtforms.validators.Optional(strip_whitespace=True)],
-    )
-    last_attested__to = BootstrapIntegerField(
-        label="Последнее вхождение до (год)",
-        validators=[wtforms.validators.Optional(strip_whitespace=True)],
-    )
+def construction_formula_search_url(formula: str) -> str:
+    """'Search like this' for a formula: its shortest variant as blocks."""
+    return search_url(formula=engine.blocks_param(fs.blocks_for_formula(formula or '')))
 
 
-class SingleForm(FlaskForm):
-    """Root form combining construction, anchor, and change sub-forms."""
-    construction = wtforms.FormField(ConstructionForm)
-    anchor = wtforms.FormField(AnchorForm)
-    changes = wtforms.FieldList(wtforms.FormField(ChangeForm), min_entries=3)
+@bp.app_template_global('search_url')
+def _search_url_global(**params):
+    return search_url(**params)
 
 
-# ---------------------------------------------------------------------------
-# Search route
-# ---------------------------------------------------------------------------
+@bp.app_template_global('formula_search_url')
+def _formula_search_url_global(formula):
+    return construction_formula_search_url(formula)
 
-@bp.route('/search/', methods=['GET', 'POST'])
+
+@bp.app_template_global('first_atom')
+def _first_atom_global(value):
+    return engine.first_atom(value)
+
+
+def _vocabularies(session) -> T.Dict[str, T.Any]:
+    constructions = session.execute(only_visible(select(
+        Construction.formula, Construction.contemporary_meaning,
+        Construction.synt_function_of_anchor, Construction.anchor_schema,
+        Construction.id,
+    ))).all()
+    ids = [c.id for c in constructions]
+    changes = session.execute(
+        select(Change.stage, Change.level, Change.type_of_change, Change.subtype_of_change,
+               Change.construction_id)
+        .where(Change.construction_id.in_(ids))
+    ).all()
+    names = session.execute(
+        select(GeneralInfo.name).where(GeneralInfo.construction_id.in_(ids))
+    ).scalars().all()
+
+    formula_vocab = fs.build_vocabulary(
+        [c.formula for c in constructions] + [ch.stage for ch in changes])
+
+    # level → type → [subtypes], from the data (casing merged)
+    tree: T.Dict[str, T.Dict[str, T.List[T.Optional[str]]]] = {}
+    for ch in changes:
+        level = fs.norm(ch.level)
+        if level not in engine.LEVEL_LABELS or not ch.type_of_change:
+            continue
+        tree.setdefault(level, {}).setdefault(fs.norm(ch.type_of_change), []).append(ch)
+    change_types: T.Dict[str, T.Dict[str, T.List[str]]] = {}
+    for level, types in tree.items():
+        change_types[level] = {}
+        for _, chs in sorted(types.items()):
+            type_display = plain_options(c.type_of_change for c in chs)[0]
+            change_types[level][type_display] = plain_options(c.subtype_of_change for c in chs)
+
+    per_construction = collections.Counter(ch.construction_id for ch in changes)
+    max_changes = max(per_construction.values(), default=0)
+    max_anchor = max((sum(1 for el in fs.elements(c.formula or '')
+                          if any(a.kind == 'lex' for a in el.alts)) for c in constructions),
+                     default=0)
+
+    return {
+        'formula': {'groups': formula_vocab['groups'], 'lexemes': formula_vocab['lexemes']},
+        'gram_keys': formula_vocab['gram_keys'],
+        'names': plain_options(names),
+        'meanings': label_options((c.contemporary_meaning for c in constructions),
+                                  with_classes=True),
+        'synt_functions': label_options(c.synt_function_of_anchor for c in constructions),
+        'anchor_schemas': plain_options(c.anchor_schema for c in constructions),
+        'change_types': change_types,
+        'all_subtypes': plain_options(ch.subtype_of_change for ch in changes),
+        'all_types': plain_options(ch.type_of_change for ch in changes),
+        'max_changes': max_changes,
+        'max_anchor': max_anchor,
+    }
+
+
+def _without(args, drop: T.Iterable[str]) -> str:
+    drop = set(drop)
+    keep = {k: args.getlist(k) for k in args.keys()
+            if engine.LEGACY_PARAMS.get(k, k) not in drop}
+    return url_for('search.search', **keep)
+
+
+@bp.route('/search/', methods=['GET'])
 def search():
-    """Hybrid search: exact SQL filters + optional semantic vector search."""
-    form = SingleForm()
+    session = current_app.db_session
+    vocab = _vocabularies(session)
+    query = engine.parse_query(request.args, vocab['gram_keys'])
 
-    # Populate form from GET args (bookmarkable search URLs)
-    if request.args:
-        form.process(request.args)
+    result = None
+    if not query.is_empty():
+        result = engine.run_search(query, session)
 
-    year = datetime.now().year
+    filters = [(label, _without(request.args, params))
+               for label, params in engine.describe_filters(query)]
+    examples = [dict(e, url=search_url(**e['params'])) for e in EXAMPLES]
 
-    # Empty form — just render
-    if not (request.args or request.method == 'POST'):
-        return render_template(
-            'search_2.html', _form=form, title="Поиск", year=year,
-        )
-
-    # ------------------------------------------------------------------
-    # Determine which modes are active
-    # ------------------------------------------------------------------
-    form_data = form.data
-    semantic_text: str = (
-        form_data.get("construction", {}).get("semantic_query", "") or ""
-    ).strip()
-    has_exact = _has_exact_filters(form_data)
-    has_semantic = bool(semantic_text)
-
-    if not has_exact and not has_semantic:
-        # Form was submitted but completely empty
-        return render_template(
-            'search_2.html', _form=form, title="Поиск", year=year,
-        )
-
-    # ------------------------------------------------------------------
-    # Semantic search — get ranked construction IDs
-    # ------------------------------------------------------------------
-    semantic_ids: T.Optional[T.List[int]] = None
-    semantic_scores: T.Dict[int, float] = {}
-
-    if has_semantic:
-        try:
-            from app.search.semantic import semantic_search
-            ranked = semantic_search(semantic_text, current_app.db_session, top_k=50)
-            semantic_ids = [cid for cid, _ in ranked]
-            semantic_scores = {cid: score for cid, score in ranked}
-        except ImportError:
-            # sentence-transformers not installed — degrade gracefully
-            logger.warning(
-                "sentence-transformers not installed; semantic search disabled."
-            )
-            has_semantic = False
-
-    # ------------------------------------------------------------------
-    # Exact SQL search via SQLQuery
-    # ------------------------------------------------------------------
-    results_by_constr: T.Dict = {}
-    search_mode = "none"
-
-    if has_exact:
-        query: SQLQuery = default_sqlquery()
-        query.parse_form(form_data)
-        stmt = query.query()
-
-        # If semantic pre-filtering produced IDs, constrain the SQL to those
-        if semantic_ids is not None:
-            stmt = stmt.where(Construction.id.in_(semantic_ids))
-
-        with current_app.engine.connect() as conn:
-            rows = conn.execute(stmt).mappings().all()
-
-        results_by_constr = group_rows_by_construction(rows)
-        search_mode = "hybrid" if has_semantic else "exact"
-
-    elif has_semantic and semantic_ids is not None:
-        # Semantic-only: fetch lightweight construction data for the ranked IDs
-        if semantic_ids:
-            stmt = (
-                select(
-                    Construction.id,
-                    Construction.formula,
-                    GeneralInfo.name,
-                )
-                .join_from(Construction, GeneralInfo, isouter=True)
-                .where(Construction.id.in_(semantic_ids))
-                .where(Construction.is_published.is_(True))
-            )
-            with current_app.engine.connect() as conn:
-                rows = conn.execute(stmt).mappings().all()
-
-            # Re-order rows by semantic score (highest first)
-            rows_sorted = sorted(
-                rows, key=lambda r: semantic_scores.get(r["id"], 0), reverse=True
-            )
-            results_by_constr = group_rows_by_construction(rows_sorted)
-        search_mode = "semantic"
+    # the change-condition panels to show (at least one, plus every filled one)
+    shown_conditions = max([1] + [c.index for c in query.active_changes])
 
     return render_template(
-        'search_2.html',
-        _form=form,
-        title="Поиск: результаты",
-        year=year,
-        results_by_constr=results_by_constr,
-        n_results=len(results_by_constr),
-        search_mode=search_mode,
-        semantic_query=semantic_text,
-        use_constr=True,
+        'search.html',
+        title='Поиск' if result is None else 'Поиск: результаты',
+        query=query,
+        result=result,
+        vocab=vocab,
+        filters=filters,
+        examples=examples,
+        shown_conditions=shown_conditions,
+        positions=engine.POSITIONS,
+        level_labels=engine.LEVEL_LABELS,
+        max_conditions=engine.MAX_CHANGE_CONDITIONS,
+        formula_modes=fs.MODES,
     )

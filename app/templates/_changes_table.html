@@ -106,18 +106,7 @@
               <label class="type">подтип изменения</label>
             </div>
           </div>
-          {% if change.morphosyntax_tags or change.semantic_tags %}
-          <div class="col-md-12 tags">
-            <i class="fa fa-fw fa-solid fa-tags"></i>
-            <label class="tag">тэги</label>
-            {% for tag in change.morphosyntax_tags %}
-            <span class="badge rounded-pill {{ tag.kind }}" data-bs-toggle="tooltip" data-bs-title="морфосинтаксический тэг">{{ tag.name }}</span>
-            {% endfor %}
-            {% for tag in change.semantic_tags %}
-              <span class="badge rounded-pill {{ tag.kind }}" data-bs-toggle="tooltip" data-bs-title="семантический тэг">{{ tag.name }}</span>
-            {% endfor %}
-          </div>
-          {% endif %}
+          {# Tags were dropped from the project: tables are kept in the DB but not shown. #}
 
         </div>
         <div class="col-md-8 text-block">

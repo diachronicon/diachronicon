@@ -1,8 +1,8 @@
 ﻿{% extends "layout.html" %}
 
-{% macro search_like_this(name, value, alt_msg="[искать это]") -%}
-    <span class="search-like"><a
-        href="{{ url_for('search.search', **{name: value, 'no-search': 1})}}"
+{% macro search_like_this(href, alt_msg="[искать похожие]") -%}
+    <span class="search-like"><a title="{{ alt_msg }}"
+        href="{{ href }}"
             ><img class="search-icon" src="/static/icons/search.svg" alt="{{ alt_msg }}"></a>
     </span>
 {%- endmacro %}
@@ -36,10 +36,17 @@
    <div class="single-result col-10">
        <div class="construction-title">
            <div class="construction-name">
-                <h1>{{ construction.general_info.name }}</h1>
-                {# {% for morph_tag in construction.morp %}
-                {% endfor %} #}
+                <h1>{{ construction.general_info.name if construction.general_info and construction.general_info.name else construction.formula }}</h1>
            </div>
+           {% if is_staff %}
+           <div class="construction-staff-tools mt-2">
+               {% if not construction.is_published %}
+               <span class="badge bg-warning text-dark me-2">черновик — не виден посетителям</span>
+               {% endif %}
+               <a class="btn btn-sm btn-outline-primary"
+                  href="{{ url_for('annotation.edit_construction', construction_id=construction.id) }}">Редактировать</a>
+           </div>
+           {% endif %}
             {# <a class="data-link" href="#on-data-{{ res_id }}">О разметке конструкции</a> #}
        </div>
 
@@ -47,19 +54,17 @@
            <div class="formula-data col-md-5 border-end">
                <label class="description-label label-formula">Формула</label>
                <span class="formula">{{ construction.formula }}</span>
-               {{ search_like_this('construction-formula', construction.formula)}}
+               {{ search_like_this(formula_search_url(construction.formula)) }}
            </div>
            <div class="syntax-data col-md-4 border-end">
                <label class="description-label label-synt">Синтаксическая функция</label>
                <span class="synt">{{ construction.synt_function_of_anchor }}</span>
-               {{ search_like_this('anchor-synt_function_of_anchor',
-                                    construction.synt_function_of_anchor)}}
+               {% if construction.synt_function_of_anchor %}{{ search_like_this(search_url(synt=first_atom(construction.synt_function_of_anchor))) }}{% endif %}
            </div>
            <div class="meaning-data col-md-3">
                <label class="description-label label-meaning">Значение</label>
                <span class="meaning">{{ construction.contemporary_meaning }}</span>
-               {{ search_like_this('construction-meaning',
-                                    construction.contemporary_meaning)}}
+               {% if construction.contemporary_meaning %}{{ search_like_this(search_url(meaning=first_atom(construction.contemporary_meaning))) }}{% endif %}
            </div>
        </section>
 
@@ -71,7 +76,7 @@
                <ul class="variants">
                {% for alt_variant in construction.get_alternate_formulas() %}
                <li><span class="variant" >{{
-                   alt_variant + " " + search_like_this("construction-formula", alt_variant)
+                   alt_variant + " " + search_like_this(formula_search_url(alt_variant))
                }}</span></li>
                {% endfor %}
                </ul>
@@ -205,13 +210,13 @@
 {% block scripts %}
 {{ super() }}
 <script src="/static/scripts/arrows.js"></script>
-<script src='https://cdn.plot.ly/plotly-latest.min.js'></script>
+<script src="{{ url_for('plotly_js') }}"></script>
 <script src="/static/scripts/plots_extra.js"></script>
 <script type='text/javascript'>
   var changes_graph_{{ res_id }} = {{graphJSON | safe}};
   if (changes_graph_{{ res_id }}){
       var config = {responsive: true}
-      Plotly.plot('changes-chart-{{ res_id }}',changes_graph_{{ res_id }},{}, config);
+      Plotly.newPlot('changes-chart-{{ res_id }}', changes_graph_{{ res_id }}.data, changes_graph_{{ res_id }}.layout, config);
   }
 </script>
 <script type="text/javascript">

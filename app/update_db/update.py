@@ -68,84 +68,10 @@ CH_RENAME: T.Dict[str, str] = {
 }
 
 
-# ---------------------------------------------------------------------------
-# Formula tokenisation (builds FormulaElement rows)
-# ---------------------------------------------------------------------------
-
-VARIANTS_SEPS: T.Tuple[str, ...] = ('/', '|')
-
-
-class _EOF:
-    pass
-
-
-EOF = _EOF()
-
-
-def _read_until(it: T.Iterator, stop: T.Callable) -> T.Tuple[str, T.Any]:
-    buf: T.List[str] = []
-    while True:
-        nxt = next(it, EOF)
-        if stop(nxt):
-            return ''.join(buf), nxt
-        buf.append(nxt)
-
-
-def tokenize_formula(formula: str) -> T.List[T.Dict]:
-    SPECIAL = {' ', '(', ')'}
-    parts: T.List[T.Dict] = []
-    cur_part: T.List[T.Dict] = parts
-    queue: T.List[T.List] = [parts]
-    it = iter(formula)
-    symbol: T.Any = ''
-
-    while True:
-        symbol, prev = next(it, EOF), symbol
-        if symbol is EOF:
-            break
-        if symbol not in SPECIAL:
-            rest, special = _read_until(it, lambda s: s in SPECIAL or s is EOF)
-            cur_part.append({'val': symbol + rest})
-            symbol, prev = special, symbol
-            if symbol is EOF:
-                break
-        if symbol == '(':
-            cur_part = []
-            queue.append(cur_part)
-        elif symbol == ')':
-            result = {'type': 'maybe_span', 'val': queue.pop()}
-            cur_part = queue[-1]
-            cur_part.append(result)
-
-    return parts
-
-
-def flatten_span(tokens: T.List[T.Dict], depth: int = 1) -> T.List[T.Dict]:
-    flat: T.List[T.Dict] = []
-    if len(tokens) == 1:
-        return [{'value': tokens[0]['val'], 'is_optional': True, 'depth': depth - 1}]
-    for tok in tokens:
-        if tok.get('type') == 'maybe_span':
-            flat.extend(flatten_span(tok['val'], depth=depth + 1))
-        else:
-            flat.append({'value': tok['val'], 'depth': depth, 'is_optional': False})
-    return flat
-
-
-def parse_formula(formula: str) -> T.List[T.Dict]:
-    elements: T.List[T.Dict] = []
-    order = 0
-    for tok in tokenize_formula(formula):
-        if tok.get('type') == 'maybe_span':
-            span_els = flatten_span(tok['val'])
-            for i, el in enumerate(span_els):
-                el['order'] = order + i
-            order += len(span_els)
-            elements.extend(span_els)
-        else:
-            elements.append({'value': tok['val'], 'order': order})
-            order += 1
-    return elements
+# Formula tokenisation lives in app/formula.py (shared with the annotation tool)
+from app.formula import (  # noqa: E402,F401
+    VARIANTS_SEPS, tokenize_formula, flatten_span, parse_formula,
+)
 
 
 # ---------------------------------------------------------------------------

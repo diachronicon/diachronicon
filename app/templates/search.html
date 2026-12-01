@@ -1,311 +1,404 @@
 {% extends "layout.html" %}
 
+{% macro field_errors(key) -%}
+    {% for message in query.errors.get(key, []) %}
+        <div class="invalid-feedback d-block">{{ message }}</div>
+    {% endfor %}
+{%- endmacro %}
+
+{% macro invalid(key) -%}{{ ' is-invalid' if query.errors.get(key) }}{%- endmacro %}
+
+{% macro number_select(name, value, maxv, minv=0, placeholder='—') -%}
+    <select name="{{ name }}" id="{{ name }}" class="form-select form-select-sm">
+        <option value="">{{ placeholder }}</option>
+        {% for n in range(minv, maxv + 1) %}
+        <option value="{{ n }}" {{ 'selected' if value is not none and value == n }}>{{ n }}</option>
+        {% endfor %}
+    </select>
+{%- endmacro %}
+
+{% macro year_input(name, value, placeholder) -%}
+    <input type="number" name="{{ name }}" id="{{ name }}" class="form-control form-control-sm"
+           min="900" max="2100" step="1" placeholder="{{ placeholder }}"
+           value="{{ value if value is not none }}">
+{%- endmacro %}
+
+{% block head_links %}
+<style>
+.search-section { border: 1px solid #dee2e6; border-radius: .5rem; margin-bottom: 1rem; background: #fff; }
+.search-section .section-head { padding: .6rem 1rem; display: flex; justify-content: space-between;
+    align-items: center; cursor: pointer; font-weight: 600; }
+.search-section .section-body { padding: .25rem 1rem 1rem; }
+.search-section .badge-active { font-weight: 500; }
+#construction-search input, #construction-search select { max-width: none; }  /* the site Bootstrap caps inputs at 280px */
+.field-label { font-size: .82rem; font-weight: 500; color: #6c757d; margin-bottom: .2rem; display: block; }
+.field-hint { font-size: .75rem; color: #6c757d; margin-top: .2rem; }
+.fb-chips { display: flex; flex-wrap: wrap; gap: .35rem; align-items: center; min-height: 2rem;
+    padding: .3rem .4rem; border: 1px dashed #ced4da; border-radius: .375rem; background: #fafbfc; }
+.fb-chip { display: inline-flex; align-items: center; gap: .15rem; border-radius: 1rem;
+    padding: .1rem .3rem .1rem .6rem; font-size: .9rem; border: 1px solid; }
+.fb-gram { background: #e7f0ff; border-color: #9ec5fe; font-family: var(--bs-font-monospace); }
+.fb-lex  { background: #fff4e5; border-color: #ffc078; }
+.fb-any  { background: #f1f3f5; border-color: #ced4da; color: #495057; font-style: italic; }
+.fb-chip button { border: 0; background: none; padding: 0 .25rem; line-height: 1; color: #495057; }
+.fb-chip button:hover { color: #000; }
+.fb-chip .fb-remove { font-size: 1.1rem; }
+.change-condition { border: 1px solid #e9ecef; border-radius: .5rem; padding: .75rem; margin-bottom: .75rem; background: #fcfcfd; }
+.example-link { display: block; padding: .4rem .6rem; border-radius: .375rem; text-decoration: none; }
+.example-link:hover { background: #f1f5ff; }
+.example-link .example-hint { display: block; font-size: .78rem; color: #6c757d; font-weight: 400; }
+.result-formula { font-family: var(--bs-font-monospace); font-size: .9rem; }
+.result-formula mark { padding: 0 .1rem; background: #fff3a3; }
+.matched-change { font-size: .82rem; color: #495057; }
+.filter-chip { display: inline-flex; align-items: center; gap: .35rem; background: #eef2f7; border-radius: 1rem;
+    padding: .15rem .3rem .15rem .7rem; font-size: .85rem; margin: 0 .3rem .3rem 0; }
+.filter-chip a { text-decoration: none; color: #6c757d; padding: 0 .3rem; font-size: 1.05rem; }
+.score-bar { height: 4px; background: #e9ecef; border-radius: 2px; width: 80px; display: inline-block; vertical-align: middle; }
+.score-bar > span { display: block; height: 100%; background: #0d6efd; border-radius: 2px; }
+</style>
+{% endblock %}
+
 {% block content %}
+{% set c_active = query.name or query.formula_blocks or query.meaning or query.synt or query.constructicon or query.n_changes %}
+{% set a_active = query.anchor_ru or query.anchor_schema or query.anchor_length %}
+{% set ch_active = query.active_changes %}
 
-{% macro fill_if_queried(param, query, default="") -%}
-    {%- if query is defined and param in query and query[param] %}
-        value="{{ query[param] }}"
-    {% endif -%}
-{%- endmacro %}
+<div class="row justify-content-center">
+<div class="col-xl-10 col-12 mt-3">
+<h2 class="mb-3">Поиск по конструкциям</h2>
 
-{% macro fill_select_if_queried(param, query, val, is_default) -%}
-    {%- if (query is defined and param in query and query[param] == val)
-           or is_default %}
-        selected
-    {% endif -%}
-{%- endmacro %}
+<form id="construction-search" action="{{ url_for('search.search') }}" method="get" autocomplete="off">
 
-
-<form class="row" id="search-form" action="#" method="get">
-<!--    <div class="form-text" id="formulaHelp">-->
-<!--        В полях со знаком-->
-<!--            <span class="symbol symbol-form symbol-logic"></span>-->
-<!--        можно использовать логические операторы, а в полях со знаком-->
-<!--            <span class="symbol symbol-form symbol-regex"></span>-->
-<!--        &ndash; логические выражения.-->
-<!--        <a href="#" aria-disabled="true">Подробнее</a>-->
-<!--    </div>-->
-
-    <fieldset name="construction-general" class="col-md-3">
-        <legend>Общая информация</legend>
-
-        <div class="form-field-text">
-            <input type="text" class="form-control" id="constructionId"
-                   placeholder="id" name="c-id"
-                   {{ fill_if_queried("c-id", query) }}
-            >
-            <label for="constructionId">id</label>
-<!--            <div class="error feedback-invalid">Укажите положительное целое число</div>-->
+    {# ── Free text ───────────────────────────────────────────────────── #}
+    <div class="row g-2 align-items-end mb-3">
+        <div class="col-md-10">
+            <label class="field-label" for="q">Поиск по смыслу</label>
+            <input type="search" name="q" id="q" class="form-control" value="{{ query.semantic }}"
+                   placeholder="опишите значение своими словами, напр.: очень много; полное отсутствие; отказ">
         </div>
-
-        <div class="form-field-text">
-            <input type="text" class="form-control" id="formula"
-                   placeholder="formula" aria-describedby="formulaHelp"
-                   name="c-formula"
-                   {{ fill_if_queried("c-formula", query) }}
-            >
-            <label for="formula">Формула</label>
-<!--                <div class="form-text" id="formulaHelp">-->
-<!--                    Формула может быть регулярным выражением.-->
-<!--                    <a href="#" aria-disabled="true">Подробнее</a>-->
-<!--                </div>-->
-            <div class="error feedback-invalid"></div>
+        <div class="col-md-2 d-grid">
+            <button class="btn btn-primary" type="submit">Искать</button>
         </div>
+    </div>
 
-        <div class="form-field-text">
-            <input type="text" class="form-control" id="meaning"
-                   list="meaning_values"
-                   placeholder="meaning" aria-describedby="meaningHelp"
-                   name="c-meaning"
-                   {{ fill_if_queried("c-meaning", query) }}
-            >
-            <label for="meaning">
-                Значение
-                {# <span class="symbol symbol-form symbol-logic"></span> #}
-            </label>
-            {%- if meaning_values -%}
-            <datalist id="meaning_values">
-            {% for meaning_ in meaning_values %}
-                <option value="{{ meaning_ }}"></option>
+    {# ── Examples ────────────────────────────────────────────────────── #}
+    <div class="search-section">
+        <div class="section-head" data-bs-toggle="collapse" data-bs-target="#examples" role="button"
+             aria-expanded="{{ 'true' if result is none else 'false' }}">
+            <span>Примеры запросов</span><span class="small text-muted">нажмите, чтобы заполнить форму</span>
+        </div>
+        <div id="examples" class="collapse {{ 'show' if result is none }}">
+            <div class="section-body row g-1">
+                {% for ex in examples %}
+                <div class="col-md-4">
+                    <a class="example-link" href="{{ ex.url }}">{{ ex.title }}
+                        <span class="example-hint">{{ ex.hint }}</span></a>
+                </div>
+                {% endfor %}
+            </div>
+        </div>
+    </div>
+
+    {% if query.errors %}
+    <div class="alert alert-warning py-2">
+        <strong class="small">Часть условий не удалось применить:</strong>
+        <ul class="mb-0 small">
+            {% for messages in query.errors.values() %}{% for m in messages %}<li>{{ m }}</li>{% endfor %}{% endfor %}
+        </ul>
+    </div>
+    {% endif %}
+
+    {# ── Construction ────────────────────────────────────────────────── #}
+    <div class="search-section">
+        <div class="section-head" data-bs-toggle="collapse" data-bs-target="#sec-construction" role="button">
+            <span>Конструкция {% if c_active %}<span class="badge bg-primary badge-active">есть условия</span>{% endif %}</span>
+            <span class="small text-muted">название, формула, значение</span>
+        </div>
+        <div id="sec-construction" class="collapse show">
+        <div class="section-body">
+            <div class="row g-3">
+                <div class="col-md-6">
+                    <label class="field-label" for="name">Название содержит</label>
+                    <input type="text" name="name" id="name" class="form-control form-control-sm"
+                           list="names-list" value="{{ query.name }}" placeholder="напр. пруд пруди или «ни»">
+                    <datalist id="names-list">{% for n in vocab.names %}<option value="{{ n }}">{% endfor %}</datalist>
+                </div>
+                <div class="col-md-6">
+                    <label class="field-label" for="meaning">Значение</label>
+                    <select name="meaning" id="meaning" class="form-select form-select-sm">
+                        <option value="">любое</option>
+                        {% set ns = namespace(found=false) %}
+                        {% for value, label in vocab.meanings %}
+                        {% if value == query.meaning %}{% set ns.found = true %}{% endif %}
+                        <option value="{{ value }}" {{ 'selected' if value == query.meaning }}>{{ label }}</option>
+                        {% endfor %}
+                        {% if query.meaning and not ns.found %}<option value="{{ query.meaning }}" selected>{{ query.meaning }}</option>{% endif %}
+                    </select>
+                    <div class="field-hint">«(все)» — класс значений вместе с подклассами</div>
+                </div>
+
+                <div class="col-12">
+                    <label class="field-label">Формула</label>
+                    <div class="formula-builder" data-name="formula" data-mode-name="formula_mode"
+                         data-blocks='{{ query.formula_blocks | map(attribute="param") | list | tojson }}'
+                         data-mode="{{ query.formula_mode }}"></div>
+                    {{ field_errors('formula') }}
+                    <div class="field-hint">
+                        Соберите формулу или её кусок из блоков. Блок без граммем шире:
+                        <code>NP</code> находит и <code>NP-Dat</code>, и <code>NP-Gen</code>;
+                        <code>N</code> и <code>NP</code> (так же <code>V</code>/<code>VP</code>,
+                        <code>Adj</code>/<code>AdjP</code>…) считаются одной категорией.
+                        Слово ищется в якоре конструкции; <code>*</code> внутри слова — любые буквы.
+                        Необязательные элементы формулы (в скобках) можно пропускать.
+                    </div>
+                </div>
+
+                <div class="col-md-4">
+                    <label class="field-label" for="synt">Синтаксическая функция якоря</label>
+                    <select name="synt" id="synt" class="form-select form-select-sm">
+                        <option value="">любая</option>
+                        {% for value, label in vocab.synt_functions %}
+                        <option value="{{ value }}" {{ 'selected' if value == query.synt }}>{{ label }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="col-md-4">
+                    <label class="field-label" for="constructicon">Русский конструктикон</label>
+                    <select name="constructicon" id="constructicon" class="form-select form-select-sm{{ invalid('constructicon') }}">
+                        <option value="">неважно</option>
+                        <option value="yes" {{ 'selected' if query.constructicon == 'yes' }}>есть в конструктиконе</option>
+                        <option value="no" {{ 'selected' if query.constructicon == 'no' }}>нет в конструктиконе</option>
+                    </select>
+                    {{ field_errors('constructicon') }}
+                </div>
+                <div class="col-md-4">
+                    <label class="field-label">Количество изменений</label>
+                    <div class="input-group input-group-sm">
+                        <span class="input-group-text">от</span>{{ number_select('nch_from', query.n_changes.low, vocab.max_changes) }}
+                        <span class="input-group-text">до</span>{{ number_select('nch_to', query.n_changes.high, vocab.max_changes) }}
+                    </div>
+                    {{ field_errors('nch') }}
+                </div>
+            </div>
+        </div>
+        </div>
+    </div>
+
+    {# ── Anchor ──────────────────────────────────────────────────────── #}
+    <div class="search-section">
+        <div class="section-head" data-bs-toggle="collapse" data-bs-target="#sec-anchor" role="button">
+            <span>Якорь {% if a_active %}<span class="badge bg-primary badge-active">есть условия</span>{% endif %}</span>
+            <span class="small text-muted">неизменяемая лексическая часть</span>
+        </div>
+        <div id="sec-anchor" class="collapse {{ 'show' if a_active }}">
+        <div class="section-body">
+            <div class="row g-3">
+                <div class="col-md-4">
+                    <label class="field-label" for="anchor_ru">Якорь содержит</label>
+                    <input type="text" name="anchor_ru" id="anchor_ru" class="form-control form-control-sm"
+                           list="lexemes-list" value="{{ query.anchor_ru }}" placeholder="напр. пруд">
+                    <datalist id="lexemes-list">{% for w in vocab.formula.lexemes %}<option value="{{ w }}">{% endfor %}</datalist>
+                </div>
+                <div class="col-md-4">
+                    <label class="field-label" for="anchor_schema">Схема якоря содержит</label>
+                    <input type="text" name="anchor_schema" id="anchor_schema" class="form-control form-control-sm font-monospace"
+                           list="schemas-list" value="{{ query.anchor_schema }}" placeholder="напр. N-Acc или PART PREP">
+                    <datalist id="schemas-list">{% for s in vocab.anchor_schemas %}<option value="{{ s }}">{% endfor %}</datalist>
+                </div>
+                <div class="col-md-4">
+                    <label class="field-label">Слов в якоре</label>
+                    <div class="input-group input-group-sm">
+                        <span class="input-group-text">от</span>{{ number_select('alen_from', query.anchor_length.low, vocab.max_anchor, 1) }}
+                        <span class="input-group-text">до</span>{{ number_select('alen_to', query.anchor_length.high, vocab.max_anchor, 1) }}
+                    </div>
+                    {{ field_errors('alen') }}
+                </div>
+            </div>
+        </div>
+        </div>
+    </div>
+
+    {# ── Changes ─────────────────────────────────────────────────────── #}
+    <div class="search-section">
+        <div class="section-head" data-bs-toggle="collapse" data-bs-target="#sec-changes" role="button">
+            <span>Изменения {% if ch_active %}<span class="badge bg-primary badge-active">есть условия</span>{% endif %}</span>
+            <span class="small text-muted">уровень, тип, датировка, этап</span>
+        </div>
+        <div id="sec-changes" class="collapse {{ 'show' if ch_active }}">
+        <div class="section-body">
+            <p class="field-hint mb-2">Каждое условие должно выполняться хотя бы для одного изменения
+                конструкции. Несколько условий могут относиться к разным изменениям: например,
+                «первый этап — idiomatic source» и «есть синтаксическое изменение».</p>
+            {% for cond in query.changes %}
+            {% set p = cond.prefix %}
+            <div class="change-condition {{ 'd-none' if cond.index > shown_conditions }}">
+                <div class="d-flex justify-content-between align-items-center mb-2">
+                    <strong class="small">Условие {{ cond.index }}</strong>
+                    <button type="button" class="btn btn-link btn-sm p-0 remove-condition">убрать условие</button>
+                </div>
+                <div class="row g-2">
+                    <div class="col-md-3">
+                        <label class="field-label" for="{{ p }}level">Уровень</label>
+                        <select name="{{ p }}level" id="{{ p }}level" class="form-select form-select-sm cc-level">
+                            <option value="">любой</option>
+                            {% for value, label in level_labels.items() %}
+                            <option value="{{ value }}" {{ 'selected' if cond.level == value }}>{{ label }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="col-md-4">
+                        <label class="field-label" for="{{ p }}type">Тип изменения</label>
+                        <select name="{{ p }}type" id="{{ p }}type" class="form-select form-select-sm cc-type" data-value="{{ cond.type }}">
+                            <option value="">любой тип</option>
+                            {% for t in vocab.all_types %}<option value="{{ t }}" {{ 'selected' if t == cond.type }}>{{ t }}</option>{% endfor %}
+                        </select>
+                    </div>
+                    <div class="col-md-5">
+                        <label class="field-label" for="{{ p }}subtype">Подтип изменения</label>
+                        <select name="{{ p }}subtype" id="{{ p }}subtype" class="form-select form-select-sm cc-subtype" data-value="{{ cond.subtype }}">
+                            <option value="">любой подтип</option>
+                            {% for s in vocab.all_subtypes %}<option value="{{ s }}" {{ 'selected' if s == cond.subtype }}>{{ s }}</option>{% endfor %}
+                        </select>
+                    </div>
+
+                    <div class="col-md-3">
+                        <label class="field-label" for="{{ p }}pos">Место в истории</label>
+                        <select name="{{ p }}pos" id="{{ p }}pos" class="form-select form-select-sm">
+                            <option value="">любое</option>
+                            {% for value, pos in positions.items() %}
+                            <option value="{{ value }}" {{ 'selected' if cond.position == value }}>{{ pos[0] }}</option>
+                            {% endfor %}
+                        </select>
+                        <div class="field-hint">этапы упорядочены по первому вхождению</div>
+                    </div>
+                    <div class="col-md-3">
+                        <label class="field-label">Первое вхождение (год)</label>
+                        <div class="input-group input-group-sm">
+                            {{ year_input(p ~ 'first_from', cond.first.low, 'с, напр. 1800') }}
+                            {{ year_input(p ~ 'first_to', cond.first.high, 'по') }}
+                        </div>
+                        {{ field_errors(p ~ 'first') }}
+                    </div>
+                    <div class="col-md-3">
+                        <label class="field-label">Последнее вхождение (год)</label>
+                        <div class="input-group input-group-sm">
+                            {{ year_input(p ~ 'last_from', cond.last.low, 'с') }}
+                            {{ year_input(p ~ 'last_to', cond.last.high, 'по, напр. 1950') }}
+                        </div>
+                        {{ field_errors(p ~ 'last') }}
+                    </div>
+                    <div class="col-md-3">
+                        <label class="field-label">Длительность (лет)</label>
+                        <div class="input-group input-group-sm">
+                            <input type="number" name="{{ p }}dur_from" class="form-control form-control-sm" min="0" max="1500"
+                                   placeholder="от, напр. 100" value="{{ cond.duration.low if cond.duration.low is not none }}">
+                            <input type="number" name="{{ p }}dur_to" class="form-control form-control-sm" min="0" max="1500"
+                                   placeholder="до" value="{{ cond.duration.high if cond.duration.high is not none }}">
+                        </div>
+                        {{ field_errors(p ~ 'dur') }}
+                    </div>
+
+                    <div class="col-12">
+                        <label class="field-label">Формула на этом этапе</label>
+                        <div class="formula-builder" data-name="{{ p }}stage" data-mode-name="{{ p }}stage_mode"
+                             data-blocks='{{ cond.stage_blocks | map(attribute="param") | list | tojson }}'
+                             data-mode="{{ cond.stage_mode }}"></div>
+                        {{ field_errors(p ~ 'stage') }}
+                    </div>
+                </div>
+                {% for key in ('level', 'pos') %}{{ field_errors(p ~ key) }}{% endfor %}
+            </div>
             {% endfor %}
-            </datalist>
-            {%- endif -%}
-<!--                <div class="form-text" id="meaningHelp">-->
-<!--                    Значение может быть регулярным выражением.-->
-<!--                    <a href="#" aria-disabled="true">Подробнее</a>-->
-<!--                </div>-->
-            <div class="error feedback-invalid"></div>
+            <button type="button" class="btn btn-sm btn-outline-secondary" id="add-condition">+ ещё одно условие на изменение</button>
         </div>
-
-
-<!--            <div class="row">-->
-        <div class="form-check">
-            <input class="form-check-input" type="checkbox" id="in_rus_constructicon"
-                   name="c-in_rus_constructicon"
-                   {{ fill_if_queried("c-in_rus_constructicon", query) }}
-            >
-            <label class="form-check-label" for="in_rus_constructicon">
-              Есть в конструктиконе
-            </label>
-            <div class="error feedback-invalid"></div>
         </div>
-
-        <div class="form-field-text">
-            <input type="text" class="form-control" id="rus_constructicon_id"
-               placeholder="rus_constructicon_id" name="c-rus_constructicon_id"
-                   {{ fill_if_queried("c-rus_constructicon_id", query) }}
-            >
-            <label for="rus_constructicon_id">id (Конструктикон)</label>
-            <div class="error feedback-invalid"></div>
-        </div>
-<!--            </div>-->
-    </fieldset>
-
-    <fieldset name="construction-anchor" class="col-md-3">
-        <legend>Якорь</legend>
-
-        <div class="form-field-text">
-            <input type="text" class="form-control" id="synt_function_of_anchor"
-                   list="synt_function_of_anchor_values" placeholder="synt_function_of_anchor"
-                   name="c-synt_function_of_anchor"
-                  {{ fill_if_queried("c-synt_function_of_anchor", query) }}
-            >
-            <label for="synt_function_of_anchor">Синт. функция якоря</label>
-            {%- if synt_functions_anchor -%}
-            <datalist id="synt_function_of_anchor_values">
-                {%- for func_ in synt_functions_anchor %}
-                    <option value="{{ func_ }}"></option>
-                {% endfor -%}
-            </datalist>
-            {%- endif -%}
-            <div class="error feedback-invalid"></div>
-        </div>
-
-        <div class="form-field-text">
-            <input type="text" class="form-control" id="c-anchor_schema"
-                   placeholder="c-anchor_schema" name="c-anchor_schema"
-                   {{ fill_if_queried("c-anchor_schema", query) }}
-            >
-            <label for="c-anchor_schema">Схема якоря</label>
-            <div class="error feedback-invalid"></div>
-        </div>
-
-        <div class="form-field-text">
-            <input type="text" class="form-control" id="c-anchor_ru"
-                   placeholder="c-anchor_ru" name="c-anchor_ru"
-                   {{ fill_if_queried("c-anchor_ru", query) }}
-            >
-            <label for="c-anchor_ru">Якорь (рус.)</label>
-            <div class="error feedback-invalid"></div>
-        </div>
-
-        <div class="form-field-text">
-            <input type="text" class="form-control" id="c-anchor_eng"
-                   placeholder="c-anchor_eng" name="c-anchor_eng"
-                   {{ fill_if_queried("c-anchor_eng", query) }}
-            >
-            <label for="c-anchor_eng">Якорь (англ.)</label>
-            <div class="error feedback-invalid"></div>
-        </div>
-    </fieldset>
-
-    <fieldset name="changes" class="col-md-3">
-        <legend>Изменения конструкции</legend>
-
-        <div class="form-field-text" >
-            <input type="text" class="form-control" id="change-1-stage"
-                   placeholder="change-1-stage" name="change-1-stage"
-                   {{ fill_if_queried("change-1-stage", query) }}
-            >
-            <label for="change-1-stage">Формула в этот период</label>
-            <div class="error feedback-invalid"></div>
-        </div>
-
-        <div class="form-field-text" >
-            <input type="number" class="form-control" id="change-1-stage-abs"
-                   placeholder="change-1-stage-abs" name="change-1-stage-abs"
-                   list="stage-numbers"
-                   {{ fill_if_queried("change-1-stage-abs", query) }}
-            >
-            <label for="change-1-stage-abs">Этап в истории конструкции</label>
-            <div class="error feedback-invalid"></div>
-            <datalist id="stage-numbers">
-                <option label="первый" value="1"></option>
-                <option selected label="предпоследний" value="-2"></option>
-                <option label="последний" value="-1"></option>
-            </datalist>
-        </div>
-
-<!--            relative to other changes e.g. generated by JS   -->
-<!--            <div class="form-field-text" >-->
-<!--                <input type="number" class="form-control" id="change-1-stage-rel"-->
-<!--                       placeholder="change-1-formula" name="change-1-formula">-->
-<!--                <label for="constraint-1-element">-->
-<!--                    Этап в истории конструкции (относительный)</label>-->
-<!--                <div class="error feedback-invalid"></div>-->
-<!--            </div>-->
-
-        <select class="form-select"
-                name="change-1-level">
-            <option value="" selected>Выберите тип изменения</option>
-            <option value="synt"
-                {{ fill_select_if_queried("change-1-level", query, "synt") }}
-            >Синтаксическое</option>
-            <option value="sem"
-                {{ fill_select_if_queried("change-1-level", query, "sem") }}
-            >Семантическое</option>
-<!--            <option value="any">Любое</option>-->
-        </select>
-
-        <div class="form-field-text">
-            <input type="text" class="form-control" id="type_of_change"
-                   list="types_of_change_values" placeholder="synt_function_of_anchor"
-                   name="change-1-type_of_change"
-                  {{ fill_if_queried("change-1-type_of_change", query) }}
-            >
-            <label for="type_of_change">Подтипы изменений</label>
-            {%- if types_of_change -%}
-            <datalist id="types_of_change_values">
-                {%- for type_ in types_of_change %}
-                    <option value="{{ type_ }}"></option>
-                {% endfor -%}
-            </datalist>
-            {%- endif -%}
-            <div class="error feedback-invalid"></div>
-        </div>
-
-<!--        <div class="row no-pad-children">-->
-        <select class="form-select col-2" aria-label="Выбрать длительность изменения"
-                name="change-1-duration_sign">
-            <option value="" selected>Длительность это (&leqq;, &geqq; или &equals;)</option>
-            <option value="le"
-                {{ fill_select_if_queried("change-1-duration_sign", query, "le") }}
-            >Максимум (&leqq;)</option>
-            <option value="ge"
-                {{ fill_select_if_queried("change-1-duration_sign", query, "ge") }}
-            >Минимум (&geqq;)</option>
-            <option value="eq"
-                {{ fill_select_if_queried("change-1-duration_sign", query, "eq") }}
-            >Ровно (&equals;)</option>
-        </select>
-
-        <div class="form-field-text">
-            <input type="text" class="form-control col-10" id="change-1-duration"
-                   placeholder="change-1-duration" name="change-1-duration"
-                   {{ fill_if_queried("change-1-duration", query) }}
-            >
-            <label for="change-1-duration">Длительность периода (лет)</label>
-            <div class="error feedback-invalid"></div>
-        </div>
-<!--        </div>-->
-
-    <div class="form-field-text">
-        <input type="text" class="form-control" id="change-1-first_attested"
-               placeholder="change-1-first_attested" name="change-1-first_attested"
-               {{ fill_if_queried("change-1-first_attested", query) }}
-        >
-        <label for="change-1-first_attested">Первое вхождение в таком виде</label>
-        <div class="error feedback-invalid"></div>
     </div>
-    <div class="form-field-text">
-        <input type="text" class="form-control" id="change-1-last_attested"
-               placeholder="2020" name="change-1-last_attested"
-               {{ fill_if_queried("change-1-last_attested", query) }}
-        >
-        <label for="change-1-last_attested">Последнее вхождение в таком виде</label>
-        <div class="error feedback-invalid"></div>
-    </div>
-    <button class="btn btn-secondary" onclick="add_another_change()">Добавить изменение</button>
-    </fieldset>
 
-    <fieldset name="constraint-1-construction" class="col-md-3">
-        <legend>Ограничения</legend>
-
-<!--        <div class="row no-pad-children">-->
-            <div class="form-field-text" >
-                <input type="text" class="form-control" id="constraint-1-element"
-                       placeholder="constraint-1-element" name="constraint-1-element">
-                <label for="constraint-1-element">Элемент</label>
-                <div class="error feedback-invalid"></div>
-            </div>
-
-            <select class="form-select" aria-label="Default select example"
-                    name="constraint-1-type">
-                  <option selected value="">Выберите тип ограничения</option>
-                  <option value="synt">Синтаксическое</option>
-                  <option value="sem">Семантическое</option>
-                  <option value="">Любое</option>
-            </select>
-
-<!--            <div class="form-field-text col-md-3">-->
-<!--&lt;!&ndash;                <input type="" class="form-control" id=""&ndash;&gt;-->
-<!--&lt;!&ndash;                       placeholder="">&ndash;&gt;-->
-<!--&lt;!&ndash;                <label for=""></label>&ndash;&gt;-->
-<!--                <div class="error feedback-invalid"></div>-->
-<!--            </div>-->
-
-            <div class="form-field-text col-12">
-                <input type="text" class="form-control" id="constraint-1-value"
-                       placeholder="constraint-1-value">
-                <label for="constraint-1-value">Ограничение</label>
-                <div class="error feedback-invalid"></div>
-            </div>
-<!--        </div>-->
-    </fieldset>
-
-    <div class="col-12">
+    <div class="d-flex gap-2 mb-4">
         <button class="btn btn-primary" type="submit">Искать</button>
-        <div id="form-error feedback-invalid"></div>
+        <a class="btn btn-outline-secondary" href="{{ url_for('search.search') }}">Сбросить</a>
     </div>
 </form>
-<!--</div>-->
 
-{% include "_search_result.html" %}
+{# ── Results ─────────────────────────────────────────────────────────── #}
+{% if result is not none %}
+<hr>
+<div id="results">
+    {% if filters %}
+    <div class="mb-2">
+        {% for label, url in filters %}
+        <span class="filter-chip">{{ label }}<a href="{{ url }}" title="убрать это условие" aria-label="убрать условие {{ label }}">×</a></span>
+        {% endfor %}
+    </div>
+    {% endif %}
 
+    {% if result.notice %}<div class="alert alert-info py-2 small">{{ result.notice }}</div>{% endif %}
 
+    <div class="d-flex align-items-baseline gap-3 mb-3">
+        <h4 class="mb-0">Найдено: {{ result.items | length }}</h4>
+        {% if result.mode == 'semantic' %}<span class="badge bg-info text-dark">по смыслу, самые близкие сверху</span>
+        {% elif result.mode == 'hybrid' %}<span class="badge bg-primary">по смыслу + фильтры</span>{% endif %}
+    </div>
+
+    {% if result.items %}
+    <div class="list-group mb-4">
+        {% for item in result.items %}
+        {% set c = item.construction %}
+        <div class="list-group-item">
+            <div class="d-flex justify-content-between align-items-start gap-3">
+                <div>
+                    <a class="fw-semibold" href="{{ url_for('search.construction', index=c.id) }}">{{ item.name }}</a>
+                    {% if not c.is_published %}<span class="badge bg-warning text-dark ms-1">черновик</span>{% endif %}
+                    <div class="result-formula">{{ item.formula_html }}</div>
+                    <div class="small text-muted">
+                        {% if c.contemporary_meaning %}{{ c.contemporary_meaning }} · {% endif %}изменений: {{ c.changes | length }}
+                    </div>
+                </div>
+                <div class="text-end small text-muted flex-shrink-0">
+                    #{{ c.id }}
+                    {% if item.score is not none %}
+                    <div title="близость по смыслу: {{ '%.2f' | format(item.score) }}">
+                        <span class="score-bar"><span style="width: {{ [[item.score, 0] | max, 1] | min * 100 }}%"></span></span>
+                    </div>
+                    {% endif %}
+                </div>
+            </div>
+            {% if item.matched_changes %}
+            <ul class="list-unstyled mb-0 mt-1">
+                {% for m in item.matched_changes %}
+                {% set ch = m.change %}
+                <li class="matched-change">
+                    {% if query.active_changes | length > 1 %}<span class="badge bg-light text-dark border">усл. {{ m.condition }}</span>{% endif %}
+                    этап {{ m.number }}: <b>{{ level_labels.get(ch.level, ch.level) }}</b>
+                    · {{ ch.type_of_change }}{% if ch.subtype_of_change %} · {{ ch.subtype_of_change }}{% endif %}
+                    ({{ ch.first_attested or '?' }} — {{ ch.last_attested or '?' }})
+                    {% if ch.stage %}— <span class="font-monospace">{{ ch.stage }}</span>{% endif %}
+                </li>
+                {% endfor %}
+            </ul>
+            {% endif %}
+        </div>
+        {% endfor %}
+    </div>
+    {% else %}
+    <div class="alert alert-light border">
+        Ничего не найдено.
+        {% if query.formula_blocks and query.formula_mode != 'order' %}Попробуйте режим формулы «{{ formula_modes['order'] }}».{% endif %}
+        {% if filters | length > 1 %}Попробуйте убрать одно из условий (× у плашки выше).{% endif %}
+    </div>
+    {% endif %}
+</div>
+{% elif not query.errors %}
+<p class="text-muted">Заполните одно или несколько полей или выберите пример запроса.</p>
+{% endif %}
+
+</div>
+</div>
 {% endblock %}
 
 {% block scripts %}
-<script src="/static/scripts/search_form_parse.js"></script>
-<script src="/static/scripts/add_search_form.js"></script>
+<script>
+window.SEARCH_VOCAB = {{ {'formula': {'groups': vocab.formula.groups}, 'change_types': vocab.change_types, 'modes': formula_modes.items() | list} | tojson }};
+</script>
+<script src="{{ url_for('static', filename='scripts/search_page.js') }}"></script>
 {% endblock %}

@@ -22,7 +22,10 @@ if config.config_file_name:
 
 logger = logging.getLogger('alembic.env')
 
-config.set_main_option('sqlalchemy.url', Config.SQLALCHEMY_DATABASE_URI)
+# An explicitly configured URL (tests, scripts) wins over the app config
+if not config.get_main_option('sqlalchemy.url'):
+    config.set_main_option(
+        'sqlalchemy.url', Config.SQLALCHEMY_DATABASE_URI.replace('%', '%%'))
 
 # Target metadata for --autogenerate support
 target_metadata = Base.metadata

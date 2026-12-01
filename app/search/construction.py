@@ -8,7 +8,8 @@ import re
 from flask import current_app
 from flask import render_template, abort, request, redirect
 from markupsafe import (
-    Markup
+    Markup,
+    escape,
 )
 from sqlalchemy import (
     select,
@@ -28,17 +29,20 @@ from app.models import (
     ConstructionVariant
 )
 from app.search import bp
+from app.search.visibility import is_visible
 from app.search.plotting import (
     NO_DATE,
     ConstructionChangesPlot,
     ConstructionSequentialChangesPlot,
 )
 
+from app.debug_log import make_debug
+_debug = make_debug(__name__)
+
 
 logger = logging.getLogger(f"diachronicon.{__name__}")
 # logger.setLevel(logging.ERROR)
 # logger.handlers.clear()
-logger.addHandler(logging.StreamHandler())
 # logger.addHandler(logging.NullHandler())
 
 
@@ -71,7 +75,7 @@ def prepare_graph_data(changes, skip_empty=True):
     :return:
     """
     changes_data = {}
-    print("changes:", changes)
+    _debug("changes:", changes)
 
     for change in changes:
         level_data = changes_data.setdefault(change.level, {})
@@ -107,12 +111,14 @@ def add_examples_highlight(
     opening_token = r'<mark class="construction">',
     closing_token = r"</mark>"
 ):
+    # Escape first: the text comes from annotators and is later marked safe
+    example_text = str(escape(example_text))
     orig_hl_str = orig_hl_symb * orig_hl_symb_n_repeat
     orig_hl_str_re = re.escape(orig_hl_str)
 
     # def add_mark(match: re.Match[str]) -> str:
     #     text = match.group(2)
-    #     print(text, match.group(0))
+    #     _debug(text, match.group(0))
     #     return f"{opening_token}{text}{closing_token}"
 
 
@@ -130,105 +136,46 @@ def add_examples_highlight(
 @bp.route('/item/<int:index>/')
 @bp.route('/construction/<int:index>/')
 def construction(index: int):
-    print(index, type(index))
-    index = int(index)
-
-    stmt = select(Construction, Change).join(Change).options(
-        # joinedload(Construction.changes),
-        # joinedload(Construction.general_info)
-        selectinload("*"),
-        selectinload(Change.previous_changes),
-        selectinload(Change.next_changes),
-        selectinload(Change.morphosyntax_tags),
-        selectinload(Change.semantic_tags),
-    ).where(
-            Construction.id == index
-    )
-    # .options(
-    #     joinedload(Change.previous_changes),
-    # )
-    # stmt = select(Construction).where(Construction.id == index).options(
-    #     joinedload("*")
-    # )
-    # logger.debug(f"built query: {stmt}")
-    print(f"built query: {stmt}")
-    construction_only_stmt = select(Construction).options(
-        selectinload("*")
-    ).where(
-        Construction.id == index
-    )
-    kind_stmts = [("construction+changes", stmt), ("construction", construction_only_stmt)]
+    stmt = select(Construction).options(
+        selectinload(Construction.general_info),
+        selectinload(Construction.constraints),
+        selectinload(Construction.changes).selectinload(Change.previous_changes),
+        selectinload(Construction.changes).selectinload(Change.next_changes),
+        selectinload(Construction.changes).selectinload(Change.constraints),
+    ).where(Construction.id == index)
 
     with Session(current_app.engine) as session:
-        # results = conn.execute(stmt).mappings().all()
-
-        for kind, stmt in kind_stmts:
-            res_ = session.execute(stmt).scalars()
-        
-            logger.debug(f"found res ({kind})")
-
-            construction: Construction = res_.first()
-            if construction:
-                print(type(construction), construction)
-                break
-        else:
+        construction: Construction = session.execute(stmt).scalars().first()
+        if not is_visible(construction):
             abort(404)
 
-    title = (getattr(getattr(construction, "general_info", object), "name", None)
-             or construction.formula)
-    
-    for change in construction.changes:
-        for kind in ("first_example", "last_example"):
-            change_kind = getattr(change, kind)
-            
-            markup = Markup(add_examples_highlight(change_kind)) if change_kind else ""
-            setattr(change, f"{kind}_html", markup)
+        title = (getattr(construction.general_info, "name", None)
+                 or construction.formula)
 
-    context = dict(
-        title=f"Конструкция '{title}'",
-        year=datetime.now().year,
-        res_id=construction.id,
-        construction=construction,  
-        graphJSON=None,
-        networkJSON=None
-    )
+        for change in construction.changes:
+            for kind in ("first_example", "last_example"):
+                change_kind = getattr(change, kind)
+                markup = Markup(add_examples_highlight(change_kind)) if change_kind else ""
+                setattr(change, f"{kind}_html", markup)
 
-    try:
-        print("preparing changes")
-        changes_data = prepare_graph_data(construction.changes)
-        
-
-        logger.debug(f"{changes_data}")
-        # print(changes_data)
-
-        if changes_data:
-            graph = ConstructionChangesPlot.from_elements(changes_data)
-            # print(graph.bars)
-
-            graphJSON = str(graph.to_plotly_json())
-            context.update(dict(graphJSON=graphJSON))
-
-        if construction.changes:
-            network = ConstructionSequentialChangesPlot.from_elements(construction.changes)
-
-    except Exception as e:
-        print(f"exception at preparation: {e}")
-
-    print(f"about to render `{index}`")
-
-    construction.set_changes_one_based()
-    if construction.changes:
-        print(construction.changes, construction.changes[0], construction.changes[0].next_changes,
-            construction.changes[-1], construction.changes[-1].previous_changes,
-            sep="\n"
+        context = dict(
+            title=f"Конструкция '{title}'",
+            res_id=construction.id,
+            construction=construction,
+            graphJSON=None,
+            networkJSON=None,
         )
 
-    # for change in construction.changes:
-    #     print(*[tag.name for tag in change.morphosyntax_tags], end="\t|\t")
-    #     print(*[tag.name for tag in change.semantic_tags], end="\n\n")
+        try:
+            changes_data = prepare_graph_data(construction.changes)
+            if changes_data:
+                graph = ConstructionChangesPlot.from_elements(changes_data)
+                context.update(graphJSON=str(graph.to_plotly_json()))
+        except Exception:
+            logger.exception("could not build the changes plot for construction %s", index)
 
-    page = render_template('construction.html',  **context)
-    return page
+        construction.set_changes_one_based()
+        return render_template('construction.html', **context)
 
 
 # @bp.route('/item/<int:index>/plot.png')
