@@ -212,13 +212,13 @@
 {% block scripts %}
 {{ super() }}
 <script src="/static/scripts/arrows.js"></script>
-<script src='https://cdn.plot.ly/plotly-latest.min.js'></script>
+<script src="{{ url_for('plotly_js') }}"></script>
 <script src="/static/scripts/plots_extra.js"></script>
 <script type='text/javascript'>
   var changes_graph_{{ res_id }} = {{graphJSON | safe}};
   if (changes_graph_{{ res_id }}){
       var config = {responsive: true}
-      Plotly.plot('changes-chart-{{ res_id }}',changes_graph_{{ res_id }},{}, config);
+      Plotly.newPlot('changes-chart-{{ res_id }}', changes_graph_{{ res_id }}.data, changes_graph_{{ res_id }}.layout, config);
   }
 </script>
 <script type="text/javascript">

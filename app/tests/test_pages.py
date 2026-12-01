@@ -79,3 +79,19 @@ def test_main_page_name_lookup_redirects(client, app):
     assert r.status_code == 302 and r.location.endswith('/construction/1/')
     r = client.post('/', data={'formula': 'нет такой'})
     assert r.status_code == 302 and '/search/' in r.location
+
+
+def test_plotly_js_matches_python_package(client):
+    """The page must load the plotly.js the server-side figure JSON was made for."""
+    import plotly.offline
+    r = client.get('/vendor/plotly.min.js')
+    assert r.status_code == 200
+    assert plotly.offline.get_plotlyjs_version().encode() in r.data[:400]
+    html = client.get('/construction/1/').get_data(as_text=True)
+    assert '/vendor/plotly.min.js' in html and 'plotly-latest' not in html
+
+
+def test_missing_values_do_not_render_as_none(annotator):
+    # construction 7 is a draft stub with mostly empty fields
+    html = annotator.get('/construction/7/').get_data(as_text=True)
+    assert '>None<' not in html and 'None</span>' not in html

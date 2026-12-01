@@ -26,7 +26,7 @@ def _from_json(value):
 
 
 def create_app(test_config_obj=None, remove_wsgi_logger=False):
-    app = Flask(__name__, instance_relative_config=True)
+    app = Flask(__name__)
 
     if test_config_obj is None:
         app.config.from_object(Config)
@@ -42,7 +42,9 @@ def create_app(test_config_obj=None, remove_wsgi_logger=False):
                 'string) or run with FLASK_DEBUG=1 for local development.'
             )
 
-    os.makedirs(app.instance_path, exist_ok=True)
+    if app.config.get('PROXY_FIX'):
+        from werkzeug.middleware.proxy_fix import ProxyFix
+        app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
 
     if remove_wsgi_logger:
         logger.removeHandler('wsgi')
@@ -84,6 +86,8 @@ def create_app(test_config_obj=None, remove_wsgi_logger=False):
     csrf.init_app(app)
 
     app.jinja_env.filters['from_json'] = _from_json
+    # Missing values (NULL columns) render as empty, never as the text "None"
+    app.jinja_env.finalize = lambda value: '' if value is None else value
 
     @app.context_processor
     def inject_globals():
@@ -122,9 +126,19 @@ def create_app(test_config_obj=None, remove_wsgi_logger=False):
     from app.auth.cli import users_cli
     app.cli.add_command(users_cli)
 
+    @app.route('/vendor/plotly.min.js')
+    def plotly_js():
+        # plotly.js bundled with the installed plotly package: always the
+        # version the server-side figure JSON was produced for
+        import plotly
+        return send_from_directory(
+            os.path.join(os.path.dirname(plotly.__file__), 'package_data'),
+            'plotly.min.js', max_age=7 * 24 * 3600)
+
     @app.route('/favicon.ico')
     def favicon():
-        return send_from_directory(app.static_folder, 'favicon.ico')
+        return send_from_directory(os.path.join(app.static_folder, 'logo'),
+                                   'logo_circle.png', mimetype='image/png')
 
     return app
 

@@ -1,0 +1,21 @@
+services:
+  web:
+    build: .
+    image: diachronicon:latest
+    env_file: .env
+    # Published on localhost only: put a reverse proxy (Caddy / nginx) in front for HTTPS
+    ports:
+      - "127.0.0.1:${DIACHRONICON_PORT:-8000}:8000"
+    volumes:
+      - diachronicon-data:/data
+    restart: unless-stopped
+    mem_limit: 3g
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/about', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      start_period: 30s
+      retries: 3
+
+volumes:
+  diachronicon-data:

@@ -24,6 +24,13 @@ class Config(object):
     )
     SQLALCHEMY_ECHO = os.environ.get('SQLALCHEMY_ECHO') == 'debug'
 
+    # Behind a reverse proxy (Docker image): trust X-Forwarded-* headers
+    PROXY_FIX = _env_flag('PROXY_FIX', False)
+    SESSION_COOKIE_SECURE = _env_flag('SESSION_COOKIE_SECURE', False)
+    REMEMBER_COOKIE_SECURE = SESSION_COOKIE_SECURE
+    SESSION_COOKIE_SAMESITE = 'Lax'
+    REMEMBER_COOKIE_SAMESITE = 'Lax'
+
     JINJA_OPTIONS = {
         'trim_blocks': True,
         'lstrip_blocks': True,

@@ -1,0 +1,4 @@
+# Only needed when ANNOTATION_LLM_ENABLED=1 (LLM-assisted annotation, off by default)
+anthropic
+openai
+google-generativeai
