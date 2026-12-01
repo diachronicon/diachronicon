@@ -9,7 +9,10 @@ services:
     volumes:
       - diachronicon-data:/data
     restart: unless-stopped
+    # Hard cap: the container is killed and restarted (restart: unless-stopped)
+    # instead of growing; no swap on top of the 3 GB.
     mem_limit: 3g
+    memswap_limit: 3g
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/about', timeout=5)"]
       interval: 30s
