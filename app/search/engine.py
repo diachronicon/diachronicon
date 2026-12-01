@@ -87,7 +87,7 @@ class Range:
 class ChangeCondition:
     index: int                                  # 1-based, used in parameter names
     stage_blocks: T.List[Block] = field(default_factory=list)
-    stage_whole: bool = False
+    stage_mode: str = fs.ORDER
     level: str = ''
     type: str = ''
     subtype: str = ''
@@ -125,7 +125,7 @@ class ChangeCondition:
                 last - first if first is not None and last is not None else None):
             return False
         if self.stage_blocks and fs.match(change.stage or '', self.stage_blocks,
-                                          self.stage_whole) is None:
+                                          self.stage_mode) is None:
             return False
         return True
 
@@ -134,7 +134,7 @@ class ChangeCondition:
 class SearchQuery:
     name: str = ''
     formula_blocks: T.List[Block] = field(default_factory=list)
-    formula_whole: bool = False
+    formula_mode: str = fs.ORDER
     meaning: str = ''
     synt: str = ''
     constructicon: str = ''                     # '' | 'yes' | 'no'
@@ -242,13 +242,23 @@ def _blocks(args, key: str, text_key: str, query: SearchQuery, known_gram) -> T.
     return blocks
 
 
+def _mode(args, key: str) -> str:
+    """formula match mode; the old checkbox `<key-prefix>_whole=1` means 'whole'."""
+    value = _one(args, key + '_mode')
+    if value in fs.MODES:
+        return value
+    if _one(args, key + '_whole') in ('1', 'on', 'true'):
+        return fs.WHOLE
+    return fs.ORDER
+
+
 def parse_query(raw_args, known_gram: T.Container[str]) -> SearchQuery:
     args = normalize_args(raw_args)
     q = SearchQuery()
     q.name = _one(args, 'name')[:200]
     q.semantic = _one(args, 'q')[:500]
     q.formula_blocks = _blocks(args, 'formula', 'formula_text', q, known_gram)
-    q.formula_whole = _one(args, 'formula_whole') in ('1', 'on', 'true')
+    q.formula_mode = _mode(args, 'formula')
     q.meaning = _one(args, 'meaning')[:200]
     q.synt = _one(args, 'synt')[:200]
     q.constructicon = _choice(args, 'constructicon', ('yes', 'no'), q, 'Русский конструктикон')
@@ -261,7 +271,7 @@ def parse_query(raw_args, known_gram: T.Container[str]) -> SearchQuery:
         p = f'c{i}_'
         cond = ChangeCondition(index=i)
         cond.stage_blocks = _blocks(args, p + 'stage', p + 'stage_text', q, known_gram)
-        cond.stage_whole = _one(args, p + 'stage_whole') in ('1', 'on', 'true')
+        cond.stage_mode = _mode(args, p + 'stage')
         cond.level = _choice(args, p + 'level', LEVEL_LABELS, q, 'Уровень')
         cond.type = _one(args, p + 'type')[:100]
         cond.subtype = _one(args, p + 'subtype')[:200]
@@ -362,7 +372,7 @@ def run_search(query: SearchQuery, session) -> SearchResult:
 
         spans: T.List[T.Tuple[int, int]] = []
         if query.formula_blocks:
-            found = fs.match(c.formula or '', query.formula_blocks, query.formula_whole)
+            found = fs.match(c.formula or '', query.formula_blocks, query.formula_mode)
             if found is None:
                 continue
             spans = found
@@ -407,8 +417,9 @@ def describe_filters(query: SearchQuery) -> T.List[T.Tuple[str, T.List[str]]]:
     if query.formula_blocks:
         text = ' '.join(b.display if b.kind != 'lex' else f'«{b.display}»'
                         for b in query.formula_blocks)
-        how = 'формула целиком' if query.formula_whole else 'формула содержит'
-        out.append((f'{how}: {text}', ['formula', 'formula_text', 'formula_whole']))
+        how = {fs.WHOLE: 'формула целиком', fs.ADJACENT: 'формула содержит подряд'}.get(
+            query.formula_mode, 'формула содержит')
+        out.append((f'{how}: {text}', ['formula', 'formula_text', 'formula_mode', 'formula_whole']))
     if query.meaning:
         out.append((f'значение: {query.meaning}', ['meaning']))
     if query.synt:
@@ -434,7 +445,9 @@ def describe_filters(query: SearchQuery) -> T.List[T.Tuple[str, T.List[str]]]:
             if value:
                 parts.append(value)
         if cond.stage_blocks:
-            parts.append('формула этапа: ' + ' '.join(
+            how = {fs.WHOLE: 'формула этапа целиком', fs.ADJACENT: 'формула этапа подряд'}.get(
+                cond.stage_mode, 'формула этапа')
+            parts.append(how + ': ' + ' '.join(
                 b.display if b.kind != 'lex' else f'«{b.display}»' for b in cond.stage_blocks))
         for label, r in (('первое вхождение', cond.first), ('последнее', cond.last),
                          ('длительность', cond.duration)):
@@ -442,7 +455,7 @@ def describe_filters(query: SearchQuery) -> T.List[T.Tuple[str, T.List[str]]]:
                 parts.append(f'{label} {r.describe()}')
         p = cond.prefix
         out.append(('изменение: ' + ', '.join(parts), [
-            p + k for k in ('stage', 'stage_text', 'stage_whole', 'level', 'type', 'subtype',
+            p + k for k in ('stage', 'stage_text', 'stage_mode', 'stage_whole', 'level', 'type', 'subtype',
                             'pos', 'first_from', 'first_to', 'last_from', 'last_to',
                             'dur_from', 'dur_to')]))
     return out

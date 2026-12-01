@@ -30,6 +30,11 @@ EXAMPLES: T.List[T.Dict[str, T.Any]] = [
         'params': {'formula': ['NP', 'Cop', '=*']},
     },
     {
+        'title': 'Формула: NP-Gen.Pl … «пруд»',
+        'hint': 'блоки в этом порядке, между ними могут быть другие элементы',
+        'params': {'formula': ['NP-Gen.Pl', '=пруд']},
+    },
+    {
         'title': 'Слово «ни» в формуле',
         'hint': 'блок-слово: конструкции с отрицательной частицей',
         'params': {'formula': ['=ни']},
@@ -37,7 +42,7 @@ EXAMPLES: T.List[T.Dict[str, T.Any]] = [
     {
         'title': 'Формула целиком: «ни» + слово',
         'hint': 'вся формула из двух элементов: «ни» и любое слово',
-        'params': {'formula': ['=ни', '=*'], 'formula_whole': '1'},
+        'params': {'formula': ['=ни', '=*'], 'formula_mode': 'whole'},
     },
     {
         'title': 'Метафора после 1900 года',
@@ -188,4 +193,5 @@ def search():
         positions=engine.POSITIONS,
         level_labels=engine.LEVEL_LABELS,
         max_conditions=engine.MAX_CHANGE_CONDITIONS,
+        formula_modes=fs.MODES,
     )

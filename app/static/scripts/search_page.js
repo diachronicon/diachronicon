@@ -20,14 +20,14 @@ function el(tag, attrs, ...children) {
 }
 
 // ── Formula builder ────────────────────────────────────────────────────────
-// <div class="formula-builder" data-name="formula" data-whole-name="formula_whole"
-//      data-blocks='["NP-Dat","=пруд","*"]' data-whole="1">
+// <div class="formula-builder" data-name="formula" data-mode-name="formula_mode"
+//      data-blocks='["NP-Dat","=пруд","*"]' data-mode="order|adjacent|whole">
 class FormulaBuilder {
     constructor(root) {
         this.root = root;
         this.name = root.dataset.name;
         this.blocks = JSON.parse(root.dataset.blocks || '[]');
-        this.render(root.dataset.whole === '1');
+        this.render(root.dataset.mode || 'order');
     }
 
     label(block) {
@@ -36,7 +36,7 @@ class FormulaBuilder {
         return block;
     }
 
-    render(whole) {
+    render(mode) {
         const r = this.root;
         r.innerHTML = '';
         this.chips = el('div', {class: 'fb-chips'});
@@ -68,10 +68,12 @@ class FormulaBuilder {
             text: '+ любой элемент', onclick: () => this.add(ANY),
             title: 'ровно один элемент формулы любого вида'});
 
-        const wholeId = 'fb-whole-' + this.name.replace(/\W/g, '_');
-        this.wholeBox = el('input', {type: 'checkbox', class: 'form-check-input', id: wholeId,
-            name: r.dataset.wholeName, value: '1'});
-        this.wholeBox.checked = whole;
+        const modeId = 'fb-mode-' + this.name.replace(/\W/g, '_');
+        this.modeSelect = el('select', {class: 'form-select form-select-sm', id: modeId,
+            name: r.dataset.modeName, 'aria-label': 'Как искать блоки'});
+        (VOCAB.modes || []).forEach(([value, label]) =>
+            this.modeSelect.appendChild(el('option', {value: value, text: label})));
+        this.modeSelect.value = mode;
 
         r.append(
             this.chips, this.hidden,
@@ -80,9 +82,10 @@ class FormulaBuilder {
                 el('div', {class: 'col-md-5'},
                     el('div', {class: 'input-group input-group-sm'}, this.lexInput, addLex)),
                 el('div', {class: 'col-md-3'}, addAny)),
-            el('div', {class: 'form-check mt-2'}, this.wholeBox,
-                el('label', {class: 'form-check-label small', for: wholeId,
-                    text: 'формула должна совпадать целиком (а не только содержать эти блоки)'})),
+            el('div', {class: 'row g-2 mt-1 align-items-center'},
+                el('div', {class: 'col-auto'}, el('label', {class: 'small text-muted', for: modeId,
+                    text: 'Блоки идут:'})),
+                el('div', {class: 'col-md-6'}, this.modeSelect)),
         );
         this.update();
     }
@@ -190,7 +193,7 @@ document.querySelectorAll('.remove-condition').forEach(btn => btn.addEventListen
         if (i.type === 'checkbox') i.checked = false; else i.value = '';
     });
     const b = builders.find(x => panel.contains(x.root));
-    if (b) { b.blocks = []; b.update(); }
+    if (b) { b.blocks = []; b.modeSelect.value = 'order'; b.update(); }
     panel.classList.add('d-none');
     updateAddButton();
 }));
@@ -199,7 +202,11 @@ updateAddButton();
 // ── Submit: add a typed-but-not-added word, drop empty parameters ─────────
 const form = document.getElementById('construction-search');
 form.addEventListener('submit', () => {
-    builders.forEach(b => b.flush());
+    builders.forEach(b => {
+        b.flush();
+        // the default mode, or a mode without blocks, needs no URL parameter
+        if (!b.blocks.length || b.modeSelect.value === 'order') b.modeSelect.disabled = true;
+    });
     form.querySelectorAll('input, select').forEach(i => {
         if (!i.name) return;
         if ((i.type === 'checkbox' && !i.checked) || (i.type !== 'checkbox' && !i.value.trim())) {

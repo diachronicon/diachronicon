@@ -139,13 +139,15 @@
 
                 <div class="col-12">
                     <label class="field-label">Формула</label>
-                    <div class="formula-builder" data-name="formula" data-whole-name="formula_whole"
+                    <div class="formula-builder" data-name="formula" data-mode-name="formula_mode"
                          data-blocks='{{ query.formula_blocks | map(attribute="param") | list | tojson }}'
-                         data-whole="{{ '1' if query.formula_whole else '0' }}"></div>
+                         data-mode="{{ query.formula_mode }}"></div>
                     {{ field_errors('formula') }}
                     <div class="field-hint">
                         Соберите формулу или её кусок из блоков. Блок без граммем шире:
-                        <code>NP</code> находит и <code>NP-Dat</code>, и <code>NP-Gen</code>.
+                        <code>NP</code> находит и <code>NP-Dat</code>, и <code>NP-Gen</code>;
+                        <code>N</code> и <code>NP</code> (так же <code>V</code>/<code>VP</code>,
+                        <code>Adj</code>/<code>AdjP</code>…) считаются одной категорией.
                         Слово ищется в якоре конструкции; <code>*</code> внутри слова — любые буквы.
                         Необязательные элементы формулы (в скобках) можно пропускать.
                     </div>
@@ -298,9 +300,9 @@
 
                     <div class="col-12">
                         <label class="field-label">Формула на этом этапе</label>
-                        <div class="formula-builder" data-name="{{ p }}stage" data-whole-name="{{ p }}stage_whole"
+                        <div class="formula-builder" data-name="{{ p }}stage" data-mode-name="{{ p }}stage_mode"
                              data-blocks='{{ cond.stage_blocks | map(attribute="param") | list | tojson }}'
-                             data-whole="{{ '1' if cond.stage_whole else '0' }}"></div>
+                             data-mode="{{ cond.stage_mode }}"></div>
                         {{ field_errors(p ~ 'stage') }}
                     </div>
                 </div>
@@ -381,7 +383,7 @@
     {% else %}
     <div class="alert alert-light border">
         Ничего не найдено.
-        {% if query.formula_blocks and query.formula_whole %}Попробуйте снять галочку «формула должна совпадать целиком».{% endif %}
+        {% if query.formula_blocks and query.formula_mode != 'order' %}Попробуйте режим формулы «{{ formula_modes['order'] }}».{% endif %}
         {% if filters | length > 1 %}Попробуйте убрать одно из условий (× у плашки выше).{% endif %}
     </div>
     {% endif %}
@@ -396,7 +398,7 @@
 
 {% block scripts %}
 <script>
-window.SEARCH_VOCAB = {{ {'formula': {'groups': vocab.formula.groups}, 'change_types': vocab.change_types} | tojson }};
+window.SEARCH_VOCAB = {{ {'formula': {'groups': vocab.formula.groups}, 'change_types': vocab.change_types, 'modes': formula_modes.items() | list} | tojson }};
 </script>
 <script src="{{ url_for('static', filename='scripts/search_page.js') }}"></script>
 {% endblock %}

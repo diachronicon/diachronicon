@@ -5,6 +5,9 @@ A query is a sequence of *blocks*:
 * grammatical block, e.g. ``NP-Dat`` or ``Cop``: chosen from the blocks that
   occur in the database. A block without features is more general: ``NP``
   also finds ``NP-Dat`` and ``NP-Gen``; ``NP-Dat`` finds ``NP-Dat.Sg`` too.
+  A head and its phrase count as one category (the data uses both for the
+  same slot): ``N``/``NP``, ``V``/``VP``, ``Adj``/``AdjP``, ``Adv``/``AdvP``,
+  ``Pron``/``PronP``. So ``NP-Gen.Pl`` finds ``N-Gen.Pl``.
 * lexeme block, written ``=пруд``: a word of the user's choice. ``*`` is a
   wildcard (``=доход*``); case and ё/е don't matter. Inflected anchors such as
   ``бывать-Prs-3Sg`` are matched by their lexeme ``бывать``.
@@ -14,9 +17,12 @@ A query is a sequence of *blocks*:
 A construction formula is read as a set of *realisations*: brackets are
 optional groups (each one present or absent), ``/`` and ``|`` between
 elements separate alternative variants, and ``a/b`` inside one element means
-either ``a`` or ``b``. A query matches if its blocks occur as a contiguous run
-in some realisation ("part of the formula"), or, in whole-formula mode, if
-they make up an entire realisation.
+either ``a`` or ``b``. A query matches some realisation in one of three modes:
+
+* ``order`` (default): the blocks occur in this order, other elements may
+  stand between them ("NP-Gen.Pl … пруд");
+* ``adjacent``: the blocks occur one right after another;
+* ``whole``: the blocks make up the entire realisation.
 """
 from __future__ import annotations
 
@@ -38,6 +44,22 @@ MAX_BLOCKS = 12
 
 ANY = '*'
 LEX_PREFIX = '='
+
+ORDER, ADJACENT, WHOLE = 'order', 'adjacent', 'whole'
+MODES = {
+    ORDER: 'в этом порядке, между ними могут быть другие элементы',
+    ADJACENT: 'подряд, без промежутков',
+    WHOLE: 'вся формула целиком',
+}
+
+# head ↔ phrase: one category for searching
+_PHRASE_OF = {'n': 'np', 'v': 'vp', 'adj': 'adjp', 'adv': 'advp', 'pron': 'pronp'}
+
+
+def canonical_gram(key: str) -> str:
+    """'n-gen.pl' → 'np-gen.pl' (keys are already normalised)."""
+    category, sep, rest = key.partition('-')
+    return _PHRASE_OF.get(category, category) + sep + rest
 
 
 def norm(text: str) -> str:
@@ -193,8 +215,9 @@ class Block:
             if alt.kind != self.kind:
                 continue
             if self.kind == 'gram':
-                if (alt.key == self.key or alt.key.startswith(self.key + '-')
-                        or alt.key.startswith(self.key + '.')):
+                mine, theirs = canonical_gram(self.key), canonical_gram(alt.key)
+                if (theirs == mine or theirs.startswith(mine + '-')
+                        or theirs.startswith(mine + '.')):
                     return True
             elif self._lex_re.fullmatch(alt.key):
                 return True
@@ -218,10 +241,11 @@ def parse_block(param: str, known_gram: T.Container[str]) -> Block:
         return Block('lex', norm(word), word)
     if not value:
         raise BlockError('Пустой блок формулы.')
-    if norm(value) not in known_gram:
+    key = norm(value)
+    if key not in known_gram and canonical_gram(key) not in {canonical_gram(k) for k in known_gram}:
         raise BlockError(f'Блок «{value}» не встречается в формулах базы. '
                          f'Выберите блок из списка или добавьте его как слово.')
-    return Block('gram', norm(value), value)
+    return Block('gram', key, value)
 
 
 def blocks_from_text(text: str, known_gram: T.Container[str]) -> T.Tuple[T.List[Block], T.List[str]]:
@@ -259,21 +283,35 @@ def blocks_for_formula(formula: str) -> T.List[Block]:
 # Matching
 # ---------------------------------------------------------------------------
 
-def match(formula: str, blocks: T.Sequence[Block], whole: bool = False
-          ) -> T.Optional[T.List[T.Tuple[int, int]]]:
-    """Character spans of the matched elements, or None if no match."""
+def match(formula: str, blocks: T.Sequence[Block], mode: str = ORDER,
+          whole: T.Optional[bool] = None) -> T.Optional[T.List[T.Tuple[int, int]]]:
+    """Character spans of the matched elements, or None if no match.
+
+    ``whole=True`` is accepted for backwards compatibility (= ``mode='whole'``).
+    """
+    if whole:
+        mode = WHOLE
     n = len(blocks)
     if not n:
         return []
     for real in realisations(formula):
-        if whole:
+        if mode == WHOLE:
             if len(real) == n and all(b.matches(e) for b, e in zip(blocks, real)):
                 return [(e.start, e.end) for e in real]
-            continue
-        for i in range(len(real) - n + 1):
-            window = real[i:i + n]
-            if all(b.matches(e) for b, e in zip(blocks, window)):
-                return [(e.start, e.end) for e in window]
+        elif mode == ADJACENT:
+            for i in range(len(real) - n + 1):
+                window = real[i:i + n]
+                if all(b.matches(e) for b, e in zip(blocks, window)):
+                    return [(e.start, e.end) for e in window]
+        else:
+            # in order, gaps allowed: greedy left-to-right subsequence match
+            spans, j = [], 0
+            for e in real:
+                if blocks[j].matches(e):
+                    spans.append((e.start, e.end))
+                    j += 1
+                    if j == n:
+                        return spans
     return None
 
 

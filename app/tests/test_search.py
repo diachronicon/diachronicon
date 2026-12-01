@@ -9,9 +9,10 @@ from app.search import formula_search as fs
 from app.search.vocab import atoms, label_matches, label_options
 from conftest import SEED_DB
 
-FORMULAS = [f for (f,) in sqlite3.connect(f'file:{SEED_DB}?mode=ro', uri=True)
-            .execute('select formula from construction')]
-KNOWN = fs.build_vocabulary(FORMULAS)['gram_keys']
+_DB = sqlite3.connect(f'file:{SEED_DB}?mode=ro', uri=True)
+FORMULAS = [f for (f,) in _DB.execute('select formula from construction')]
+STAGES = [s for (s,) in _DB.execute('select stage from change where stage is not null')]
+KNOWN = fs.build_vocabulary(FORMULAS + STAGES)['gram_keys']
 
 
 def blocks(*params):
@@ -28,19 +29,22 @@ def found(html):
 PRUD = 'N-Gen.Pl Cop (хоть) пруд пруди'
 
 
-@pytest.mark.parametrize('query, part, whole', [
-    (('Cop', '=пруд'), True, False),              # optional (хоть) skipped
-    (('Cop', '=хоть', '=пруд'), True, False),     # or used
-    (('N-Gen.Pl', 'Cop', '=пруд', '=пруди'), True, True),
-    (('N', 'Cop'), True, False),                  # bare category is broader
-    (('NP', 'Cop'), False, False),                # …but N ≠ NP
-    (('=пруд*',), True, False),                   # wildcard
-    (('*', '=пруди'), True, False),               # any element
-    (('=пруди', '=пруд'), False, False),          # order matters
+@pytest.mark.parametrize('query, in_order, adjacent, whole', [
+    (('Cop', '=пруд'), True, True, False),              # optional (хоть) skipped
+    (('Cop', '=хоть', '=пруд'), True, True, False),     # or used
+    (('N-Gen.Pl', 'Cop', '=пруд', '=пруди'), True, True, True),
+    (('NP-Gen.Pl', '=пруд'), True, False, False),       # gap + N/NP are one category
+    (('NP', 'Cop'), True, True, False),                 # NP covers N-Gen.Pl
+    (('N', 'Cop'), True, True, False),
+    (('VP', 'Cop'), False, False, False),
+    (('=пруд*',), True, True, False),                   # wildcard
+    (('*', '=пруди'), True, True, False),               # any element
+    (('=пруди', '=пруд'), False, False, False),         # order matters
 ])
-def test_match_semantics(query, part, whole):
-    assert (fs.match(PRUD, blocks(*query)) is not None) == part
-    assert (fs.match(PRUD, blocks(*query), whole=True) is not None) == whole
+def test_match_semantics(query, in_order, adjacent, whole):
+    assert (fs.match(PRUD, blocks(*query)) is not None) == in_order
+    assert (fs.match(PRUD, blocks(*query), fs.ADJACENT) is not None) == adjacent
+    assert (fs.match(PRUD, blocks(*query), fs.WHOLE) is not None) == whole
 
 
 def test_alternatives_and_groups():
@@ -63,6 +67,11 @@ def test_every_formula_finds_itself():
     for f in FORMULAS:
         bl = fs.blocks_for_formula(f)
         assert bl and fs.match(f, bl) is not None and fs.match(f, bl, whole=True) is not None, f
+
+
+def test_block_known_only_as_its_head_or_phrase_is_accepted():
+    assert fs.parse_block('N-Gen.Pl', {'np-gen.pl'}).key == 'n-gen.pl'
+    assert fs.parse_block('NP-Gen.Pl', {'n-gen.pl'}).key == 'np-gen.pl'
 
 
 def test_bad_blocks_are_reported():
@@ -108,11 +117,19 @@ def test_formula_search_highlights(client):
     assert '<mark>Cop</mark> (хоть) <mark>пруд</mark>' in html
 
 
-def test_whole_formula_mode(client):
-    part = found(client.get('/search/', query_string={'formula': ['=ни', '=*']}).get_data(as_text=True))
-    whole = found(client.get('/search/', query_string={'formula': ['=ни', '=*'],
-                                                       'formula_whole': '1'}).get_data(as_text=True))
-    assert part > whole > 0
+def test_formula_modes(client):
+    def n(**extra):
+        return found(client.get('/search/', query_string={'formula': ['=ни', '=*'], **extra})
+                     .get_data(as_text=True))
+    in_order, adjacent, whole = n(), n(formula_mode='adjacent'), n(formula_mode='whole')
+    assert in_order >= adjacent > whole > 0
+    assert n(formula_whole='1') == whole          # old checkbox links
+
+
+def test_reported_case_np_gen_pl_and_prud(client):
+    html = client.get('/search/', query_string={'formula': ['NP-Gen.Pl', '=пруд']}).get_data(as_text=True)
+    assert '/construction/1/' in html
+    assert '<mark>N-Gen.Pl</mark> Cop (хоть) <mark>пруд</mark>' in html
 
 
 def test_legacy_parameters_still_work(client):
