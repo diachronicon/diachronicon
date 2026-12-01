@@ -12,6 +12,9 @@ from operator import (
 import enum
 import re
 
+from app.debug_log import make_debug
+_debug = make_debug(__name__)
+
 OperatorsStr = T.Literal["lt", "gt", "le", "ge", "eq", "ne"]
 
 class Operators(enum.Enum):
@@ -65,12 +68,12 @@ class QueryMeta(ABCMeta):
         mcls: type[T.Self], name: str, bases: tuple[type, ...],
         namespace: dict[str, T.Any], **kwargs: T.Any
     ) -> T.Self:
-        # print(mcls)
-        # print(name, bases, namespace)
+        # _debug(mcls)
+        # _debug(name, bases, namespace)
 
         new_cls = super().__new__(mcls, name, bases, namespace, **kwargs)
         new_cls.REGISTRY = mcls.REGISTRY
-        # print(f"added registry to {name}")
+        # _debug(f"added registry to {name}")
 
         mcls.REGISTRY[name] = new_cls
 
@@ -97,14 +100,14 @@ class BaseQueryElement(metaclass=QueryMeta):
         raise NotImplementedError(f"method not implemented for `{type(self)}`")
 
     def query(self, *args, **kwargs) -> T.Any:
-        print(f"querying: {self}, {type(self)}")
+        _debug(f"querying: {self}, {type(self)}")
         raise NotImplementedError(f"method not implemented for `{type(self)}`")
 
     def increase_indent(self, times=1) -> None:
         try:
             self.INDENT += self._BASE_INDENT * times
         except AttributeError as e:
-            print(e)
+            _debug(e)
             raise e
 
     @abstractmethod
@@ -131,7 +134,7 @@ class Comparison(BaseQueryElement):
     def __init__(self, param: str, op: T.Union[Operators, OperatorsStr], value: _VT) -> None:
         self.param = param
 
-        # print(f"op is : {op} (type={type(op)})")
+        # _debug(f"op is : {op} (type={type(op)})")
 
         if isinstance(op, str):
             actual_op = getattr(Operators, op, None)
@@ -234,7 +237,7 @@ class BinaryConnective(BaseQueryElement):
             item.increase_indent(times=times)
         
     def __tree_repr__(self) -> str:
-        print(f"({self.__class__.__name__}) making tree repr"
+        _debug(f"({self.__class__.__name__}) making tree repr"
               f" (indent={repr(self.INDENT)}) for: {self.items}")
 
         self.increase_indent()
@@ -286,7 +289,7 @@ class SubForm(BaseQueryElement):
         self.content.increase_indent()
     
     def __tree_repr__(self) -> str:
-        print(f"({self.__class__.__name__}) making tree repr"
+        _debug(f"({self.__class__.__name__}) making tree repr"
               f" (indent={repr(self.INDENT)}) for: {self.content}")
 
         self.content.increase_indent(times=4)
@@ -309,7 +312,7 @@ class ValueWithSignDerivation(ElementDerivation):
         self.op_key = op_key
         self.comparison = comparison_model or self.REGISTRY[_COMPARISON]
 
-        print(self.comparison)
+        _debug(self.comparison)
     
     def __call__(self, form: PrimitiveFormType) -> T.Optional[Comparison]:
         """Fetch `op` and value from form"""   
@@ -329,7 +332,7 @@ class ValueWithSignDerivation(ElementDerivation):
             
             return self.comparison(param, str_op, value)
         else:
-            print(f"{form} doesn't have one of `{param}`, `{op_key}`")
+            _debug(f"{form} doesn't have one of `{param}`, `{op_key}`")
             return None
         
     def __repr__(self) -> str:
@@ -351,7 +354,7 @@ class ValueBetweenDerivation(ElementDerivation):
         self.comparison = comparison_model or self.REGISTRY[_COMPARISON]
         self.comparison_between = comparison_between_model or self.REGISTRY[_BETWEEN_COMPARISON]
 
-        print(self.comparison, self.comparison_between)
+        _debug(self.comparison, self.comparison_between)
 
     @classmethod
     def from_ends_keys(cls, full_key_from: str, full_key_to: str, sep: str="__", **kwargs):
@@ -370,7 +373,7 @@ class ValueBetweenDerivation(ElementDerivation):
         value_from = form.get(self.key_from)
         value_to = form.get(self.key_to)
 
-        print(param, self.key_from, value_from, self.key_to, value_to)
+        _debug(param, self.key_from, value_from, self.key_to, value_to)
         if (param or form.get(self.param_key)) and (value_from or value_to):
             for key in (self.key_from, self.key_to, self.param_key):
                 if key in form:
@@ -386,7 +389,7 @@ class ValueBetweenDerivation(ElementDerivation):
                 op_less = OP_L_BY_STRICT[self.do_strict_comparison]
                 return self.comparison(param, op_less, value_to)
         else:
-            print(f"{form} doesn't have `param_key` or one of (`{self.key_from}`, `{self.key_to}`)")
+            _debug(f"{form} doesn't have `param_key` or one of (`{self.key_from}`, `{self.key_to}`)")
             return None
 
 
@@ -425,7 +428,7 @@ class BaseQuery(metaclass=QueryMeta):
         if self.form2derivable_fields and form_name is not None:
             derivable_fields_this_form = self.form2derivable_fields.get(form_name, [])
 
-            print(f"deriving: {derivable_fields_this_form}")
+            _debug(f"deriving: {derivable_fields_this_form}")
 
             for derivable_field in derivable_fields_this_form:
                 maybe_derived_field = self.derive_field(form, form_name, derivable_field)
@@ -451,8 +454,8 @@ class BaseQuery(metaclass=QueryMeta):
     ) -> T.Union[T.List[BaseQueryElement], BaseQueryElement]:
         old_form_name = form_name
         form_name = self.parse_form_name(form_name)
-        print(f"old name: `{old_form_name}`, new_name: `{form_name}`")
-        print(form)
+        _debug(f"old name: `{old_form_name}`, new_name: `{form_name}`")
+        _debug(form)
 
         elements = []
         if isinstance(form, dict):
@@ -461,13 +464,13 @@ class BaseQuery(metaclass=QueryMeta):
 
             for key, val in form.items():
                 is_empty = val in (None, "")
-                print(f"parsing pair <`{key}`, val>")
+                _debug(f"parsing pair <`{key}`, val>")
                 if isinstance(val, VT) and not is_empty:
-                    print(f"val is token: {val}")
+                    _debug(f"val is token: {val}")
                     element = self.parse_val(form_name, key, val)
                     elements.append(element)
                 elif isinstance(val, (list, dict)):
-                    print(f"val is collection: {val}")
+                    _debug(f"val is collection: {val}")
                     form_name = self.parse_form_name(key)
                     val_parse = self.parse(val, form_name=form_name)
                     if val_parse:
@@ -483,18 +486,18 @@ class BaseQuery(metaclass=QueryMeta):
                         #     subform.extend(val_parse)
 
                 elif not is_empty:
-                    print("unknown connective")
+                    _debug("unknown connective")
 
         elif isinstance(form, list):
             for subform in form:
-                print(f"parsing subform: {subform}")
+                _debug(f"parsing subform: {subform}")
                 subform_parse = self.parse(subform, form_name=form_name)
                 if subform_parse:
                     elements.append(self.make_connective(None, subform_parse))
         else:
-            print("unknown form type")
+            _debug("unknown form type")
 
-        print(f"returning {'empty' if not elements else elements}")
+        _debug(f"returning {'empty' if not elements else elements}")
         return elements
     
 
@@ -504,7 +507,7 @@ class BaseQuery(metaclass=QueryMeta):
         self.form = res
 
         if print_tree:
-            print(res.tree())
+            _debug(res.tree())
         return res
 
 

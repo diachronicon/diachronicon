@@ -49,6 +49,9 @@ from app.search.query import (
     ValueBetweenDerivation
 )
 
+from app.debug_log import make_debug
+_debug = make_debug(__name__)
+
 
 DBModel: T.TypeAlias = T.Type[T.Union[
     Construction, Change, GeneralInfo, Constraint, FormulaElement,
@@ -111,9 +114,9 @@ class SQLQueryMeta(QueryMeta):
         parent_cls_name = __mcls.__bases__[0].__name__
         maybe_prefix = cls_name.removesuffix(parent_cls_name)
 
-        # print(name, bases, namespace)
-        # print(parent_cls_name, allowed_base_classes_names)
-        print(cls_name, parent_cls_name, maybe_prefix)
+        # _debug(name, bases, namespace)
+        # _debug(parent_cls_name, allowed_base_classes_names)
+        _debug(cls_name, parent_cls_name, maybe_prefix)
 
         
         if not any(base_cls in allowed_base_classes for base_cls in bases):
@@ -186,7 +189,7 @@ def _make_skip_optional_subquery(cur_elem, distance, model=FormulaElement):
 #     :return:
 #     """
 #     elements = value.split(' ')
-#     print(elements)
+#     _debug(elements)
 
 #     element_tables = [aliased(FormulaElement) for i in range(len(elements))]
 
@@ -342,22 +345,22 @@ class SQLConjunctionCopies(ConjunctionCopies, metaclass=SQLQueryMeta):
     def query(self, stmt, subform: SQLSubForm, query_model: 'SQLQuery', **kwargs) -> T.Any:
         items = self.items
 
-        # print(subform)
+        # _debug(subform)
 
         
         model_aliases = make_aliases(subform.sql_model, len(items),
                                      query_model.add_sql_model)
-        print(f"{self.__class__.__name__} aliases: {model_aliases}")
+        _debug(f"{self.__class__.__name__} aliases: {model_aliases}")
         # below has no effect since _base_statement is already made at this point
         # for alias in model_aliases:
-        #     print(f"{self.__class__.__name__} adding {alias}")
+        #     _debug(f"{self.__class__.__name__} adding {alias}")
         #     query_model.add_sql_model(alias)
 
 
         # TODO: fix, make better call(back)s
         # [1:] because this is Change that is already joined in SQLQuery...
         for alias in model_aliases[1:]:
-            print(f"{self.__class__.__name__} joining {alias}")
+            _debug(f"{self.__class__.__name__} joining {alias}")
             stmt = stmt.join_from(Construction, alias)
         
         for item, alias in zip(items, model_aliases):
@@ -385,9 +388,9 @@ class SQLComparison(Comparison, metaclass=SQLQueryMeta):
         return compare_sql_with_op(param, self.op, self.value)
 
     def query(self, stmt, subform: SQLSubForm, query_model: BaseQuery, **kwargs):
-        print(self, '', subform, sep="\n")
+        _debug(self, '', subform, sep="\n")
         sql_entity = getattr(self, "sql_model", None) or subform.sql_model
-        print(sql_entity)
+        _debug(sql_entity)
 
         final_param = self.param
         # final_param = MODEL2RENAMES.get(subform.name, {}).get(param, param)
@@ -397,7 +400,7 @@ class SQLComparison(Comparison, metaclass=SQLQueryMeta):
                 self._query(getattr(sql_entity, final_param))
             )
         except AttributeError as e:
-            print(f"skipping {self}")
+            _debug(f"skipping {self}")
             return stmt
         
 
@@ -411,9 +414,9 @@ class SQLBetweenComparison(BetweenComparison):
         return compare_sql_between(param, self.value_from, self.value_to)
 
     def query(self, stmt, subform: SQLSubForm, query_model: BaseQuery, **kwargs):
-        print(self, '', subform, sep="\n")
+        _debug(self, '', subform, sep="\n")
         sql_entity = getattr(self, "sql_model", None) or subform.sql_model
-        print(sql_entity)
+        _debug(sql_entity)
 
         final_param = self.param
         # final_param = MODEL2RENAMES.get(subform.name, {}).get(param, param)
@@ -426,7 +429,7 @@ class SQLBetweenComparison(BetweenComparison):
                 )
             )
         except AttributeError as e:
-            print(f"skipping {self}")
+            _debug(f"skipping {self}")
             return stmt
 
 
@@ -471,7 +474,7 @@ class ComplexFieldDerivation(ElementDerivation):
         self.result_type = result_type
 
     def __call__(self, form: FormType) -> BaseQueryElement | None:
-        print(f"calling `comparison_derivation` from {self.__class__.__name__}")
+        _debug(f"calling `comparison_derivation` from {self.__class__.__name__}")
         comparison: SQLComparison = self.comparison_derivation(form)
         if comparison:
             return self.result_type(comparison)
@@ -496,7 +499,7 @@ class SQLNumChangesQuery(SQLComplexQuery):
 #         self.comparison_derivation = comparison_derivation
             
 #     def __call__(self, form: FormType) -> BaseQueryElement | None:
-#         print(f"calling `comparison_derivation` from {self.__class__.__name__}")
+#         _debug(f"calling `comparison_derivation` from {self.__class__.__name__}")
 #         comparison: Comparison = self.comparison_derivation(form)
 #         if comparison:
 #             return SQLNumChangesComparison2(comparison)
@@ -544,7 +547,7 @@ class SQLDurationDerivation(ElementDerivation):
         self.comparison_derivation = comparison_derivation
             
     def __call__(self, form: FormType) -> BaseQueryElement | None:
-        print(f"calling `comparison_derivation` from {self.__class__.__name__}")
+        _debug(f"calling `comparison_derivation` from {self.__class__.__name__}")
         comparison: Comparison = self.comparison_derivation(form)
         if comparison:
             return SQLDurationComparison2(comparison)
@@ -560,7 +563,7 @@ class SQLDurationDerivation2(ComplexFieldDerivation):
 
 class SQLAnchorLengthQuery(SQLComplexQuery):
     def query(self, stmt, subform: SubForm, query_model: BaseQuery, **kwargs) -> T.Any:
-        print("stmt before anchor length: ", stmt)
+        _debug("stmt before anchor length: ", stmt)
         
         label = "anchor_length"
         # assume Construction.id is always selected
@@ -572,9 +575,9 @@ class SQLAnchorLengthQuery(SQLComplexQuery):
             FormulaElement.value >= 'А',  # cyrillic A
         ).group_by(FormulaElement.construction_id).subquery()     
 
-        print("subquery:\n", subq)
-        print("stmt before:\n", stmt)
-        print("count subquery:\n", self.method._query(func.count(subq)))
+        _debug("subquery:\n", subq)
+        _debug("stmt before:\n", stmt)
+        _debug("count subquery:\n", self.method._query(func.count(subq)))
 
         stmt = stmt.add_columns(
             getattr(subq.c, label)
@@ -616,26 +619,26 @@ class SQLQuery(BaseQuery, metaclass=SQLQueryMeta):
         ).join_from(Construction, GeneralInfo)  #.distinct()
     
     def apply_join(self, stmt, maybe_left: DBModel, maybe_right: DBModel):
-        print(f"attempting to join: {maybe_left} {maybe_right}")
+        _debug(f"attempting to join: {maybe_left} {maybe_right}")
         return stmt.join_from(maybe_left, maybe_right)
 
     def _make_base_statement(self):
         stmt = basic_stmt = self._make_construction_stmt()
-        print(basic_stmt)
+        _debug(basic_stmt)
 
         # for subform in self.subforms_used:
-        print("showing `sql_models_queried`:", self.sql_models_queried)
+        _debug("showing `sql_models_queried`:", self.sql_models_queried)
         all_models = [subform.sql_model for subform in self.subforms_used] + list(self.sql_models_to_query)
-        print("all models", all_models, sep="\n")
+        _debug("all models", all_models, sep="\n")
         for sql_model in all_models: 
             if not sql_model in self.sql_models_queried:
-                print(sql_model)
+                _debug(sql_model)
                 stmt = self.apply_join(stmt, Construction, sql_model)
                 self.sql_models_queried |= {sql_model}
 
-        print("showing fields queried:")
+        _debug("showing fields queried:")
         for subform in self.subforms_used:
-            print(subform.fields_queried)
+            _debug(subform.fields_queried)
             reduced_fields = set(subform.fields_queried)
             for field in reduced_fields:
                 if field == "duration":
@@ -646,10 +649,10 @@ class SQLQuery(BaseQuery, metaclass=SQLQueryMeta):
         return stmt
     
     def add_sql_model(self, model: DBModel):
-        print(f"adding model: {model}")
-        print(f"before adding: {self.sql_models_to_query}")
+        _debug(f"adding model: {model}")
+        _debug(f"before adding: {self.sql_models_to_query}")
         self.sql_models_to_query |= {model}
-        print(f"after adding: {self.sql_models_to_query}")
+        _debug(f"after adding: {self.sql_models_to_query}")
 
     def parse_val(self, form_name: str, key: str, val: str) -> BaseQueryElement:
         if form_name == "construction":
@@ -672,10 +675,10 @@ class SQLQuery(BaseQuery, metaclass=SQLQueryMeta):
         self, form: FormType | BasicFormType, form_name: str | None,
         field_derivation: ElementDerivation
     ):
-        print(f"`{form_name}`, deriving `{field_derivation}`")
+        _debug(f"`{form_name}`, deriving `{field_derivation}`")
         maybe_derived_field = super().derive_field(form, form_name, field_derivation)
 
-        print("derived a field:", maybe_derived_field)
+        _debug("derived a field:", maybe_derived_field)
         if isinstance(
             maybe_derived_field,
             # (SQLNumChangesComparison, SQLNumChangesComparison2)
@@ -694,7 +697,7 @@ class SQLQuery(BaseQuery, metaclass=SQLQueryMeta):
     def query(self, stmt=None, subform=None):
         if stmt is None:
             stmt = self._make_base_statement()
-            print(f"form query: made base statement")
+            _debug(f"form query: made base statement")
         
         return self.form.query(stmt, subform, self)
     

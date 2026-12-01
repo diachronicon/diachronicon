@@ -2,9 +2,7 @@
 import logging
 import os
 
-from werkzeug.datastructures import ImmutableOrderedMultiDict
 from flask import Flask, send_from_directory
-from flask.wrappers import Request
 from flask_login import LoginManager
 from flask_wtf.csrf import CSRFProtect
 
@@ -17,18 +15,32 @@ login_manager = LoginManager()
 csrf = CSRFProtect()
 
 
-class RequestWithOrderedFormData(Request):
-    parameter_storage_class = ImmutableOrderedMultiDict
+def _from_json(value):
+    """Parse a JSON string in a template: {{ draft.form_data | from_json }}"""
+    if not value:
+        return {}
+    try:
+        return json.loads(value)
+    except (json.JSONDecodeError, TypeError):
+        return {}
 
 
 def create_app(test_config_obj=None, remove_wsgi_logger=False):
     app = Flask(__name__, instance_relative_config=True)
-    app.request_class = RequestWithOrderedFormData
 
     if test_config_obj is None:
         app.config.from_object(Config)
     else:
         app.config.from_object(test_config_obj)
+
+    if not app.config.get('SECRET_KEY'):
+        if app.debug or app.testing or os.environ.get('FLASK_DEBUG') == '1':
+            app.config['SECRET_KEY'] = app.config['DEV_SECRET_KEY']
+        else:
+            raise RuntimeError(
+                'SECRET_KEY is not set. Export SECRET_KEY (any long random '
+                'string) or run with FLASK_DEBUG=1 for local development.'
+            )
 
     os.makedirs(app.instance_path, exist_ok=True)
 
@@ -36,9 +48,13 @@ def create_app(test_config_obj=None, remove_wsgi_logger=False):
         logger.removeHandler('wsgi')
 
     # ------------------------------------------------------------------
-    # Database session
+    # Database: bound to *this* app's config (tests get their own DB)
     # ------------------------------------------------------------------
-    from app.database import engine, db_session
+    import app.database as database
+    engine, db_session = database.init_database(
+        app.config['SQLALCHEMY_DATABASE_URI'],
+        echo=app.config.get('SQLALCHEMY_ECHO', False),
+    )
     app.engine = engine
     app.db_session = db_session
 
@@ -57,19 +73,27 @@ def create_app(test_config_obj=None, remove_wsgi_logger=False):
     @login_manager.user_loader
     def load_user(user_id):
         from app.models import User
-        return app.db_session.get(User, int(user_id))
+        user = app.db_session.get(User, int(user_id))
+        if user is not None and not user.is_active:
+            return None
+        return user
 
     # ------------------------------------------------------------------
-    # CSRF protection
-    # Validates X-CSRFToken header on JSON POST requests from the
-    # annotation form's fetch() calls.
+    # CSRF protection (forms + X-CSRFToken header on JSON fetch() calls)
     # ------------------------------------------------------------------
     csrf.init_app(app)
 
-    # ------------------------------------------------------------------
-    # Jinja2 custom filters
-    # ------------------------------------------------------------------
-    app.jinja_env.filters['from_json'] = lambda s: json.loads(s or '{}')
+    app.jinja_env.filters['from_json'] = _from_json
+
+    @app.context_processor
+    def inject_globals():
+        from datetime import datetime
+        from app.auth.utils import is_staff
+        return dict(
+            year=datetime.now().year,
+            is_staff=is_staff(),
+            llm_enabled=app.config.get('ANNOTATION_LLM_ENABLED', False),
+        )
 
     # ------------------------------------------------------------------
     # Blueprints
@@ -95,13 +119,12 @@ def create_app(test_config_obj=None, remove_wsgi_logger=False):
     from app.search.cli import embeddings_cli
     app.cli.add_command(embeddings_cli)
 
-    if app.debug:
-        from werkzeug.debug import DebuggedApplication
-        app.wsgi_app = DebuggedApplication(app.wsgi_app, evalex=True)
+    from app.auth.cli import users_cli
+    app.cli.add_command(users_cli)
 
     @app.route('/favicon.ico')
     def favicon():
-        return send_from_directory('app/', 'favicon.ico')
+        return send_from_directory(app.static_folder, 'favicon.ico')
 
     return app
 

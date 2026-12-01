@@ -36,10 +36,17 @@
    <div class="single-result col-10">
        <div class="construction-title">
            <div class="construction-name">
-                <h1>{{ construction.general_info.name }}</h1>
-                {# {% for morph_tag in construction.morp %}
-                {% endfor %} #}
+                <h1>{{ construction.general_info.name if construction.general_info and construction.general_info.name else construction.formula }}</h1>
            </div>
+           {% if is_staff %}
+           <div class="construction-staff-tools mt-2">
+               {% if not construction.is_published %}
+               <span class="badge bg-warning text-dark me-2">черновик — не виден посетителям</span>
+               {% endif %}
+               <a class="btn btn-sm btn-outline-primary"
+                  href="{{ url_for('annotation.edit_construction', construction_id=construction.id) }}">Редактировать</a>
+           </div>
+           {% endif %}
             {# <a class="data-link" href="#on-data-{{ res_id }}">О разметке конструкции</a> #}
        </div>
 

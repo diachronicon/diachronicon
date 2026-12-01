@@ -1,0 +1,53 @@
+{% extends "layout.html" %}
+
+{% block content %}
+<div class="row justify-content-center">
+  <div class="col-lg-8 col-11 py-4">
+    <h1 class="mb-4">О проекте</h1>
+
+    <p>
+      Диахроникон описывает историю конструкций русского языка. Конструкция здесь
+      понимается как устойчивое сочетание с собственным значением, которое не выводится
+      из значений его частей: значение <em>пруд пруди</em> («очень много») не выводится
+      из компонентов <em>пруд</em> и <em>прудить</em>.
+    </p>
+    <p>
+      Для каждой конструкции база показывает, как она развивалась: с какого
+      композиционального или идиоматического источника всё началось, какие синтаксические
+      и семантические изменения она пережила и когда каждое из них впервые и в последний раз
+      засвидетельствовано в корпусе.
+    </p>
+
+    <div class="row text-center my-4">
+      <div class="col">
+        <div class="display-6">{{ n_constructions }}</div>
+        <div class="text-muted">опубликованных конструкций</div>
+      </div>
+      <div class="col">
+        <div class="display-6">{{ n_changes }}</div>
+        <div class="text-muted">описанных изменений</div>
+      </div>
+    </div>
+
+    <h2 class="h4 mt-4">Как устроена разметка</h2>
+    <p>
+      История конструкции записывается как набор этапов-изменений. У каждого изменения есть
+      уровень, тип и подтип, датировка первого и последнего вхождения с примерами из корпуса
+      и ссылки на предшествующие изменения. Из этих ссылок складывается граф развития
+      конструкции.
+    </p>
+    <dl>
+      {% for level, types in taxonomy.items() %}
+      <dt class="mt-2">{{ level_labels.get(level, level) }}</dt>
+      <dd>
+        {% for type_name, subtypes in types.items() %}
+        <div><strong>{{ type_name }}</strong>{% if subtypes %}: {{ subtypes | join(', ') }}{% endif %}</div>
+        {% endfor %}
+      </dd>
+      {% endfor %}
+    </dl>
+
+    {# TODO(authors): add the team, how to cite and a contact address here. #}
+  </div>
+</div>
+{% endblock %}

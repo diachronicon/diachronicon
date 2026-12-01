@@ -85,7 +85,7 @@
     <form class="row py-3 px-4 justify-content-center" id="main-search-form"
           action="/" method="post" target="_blank"
     >
-        {{ _form.csrf_tag }}
+        {{ _form.hidden_tag() }}
         <div class="col-10 col-md-4 search-container">
             {# <p>Выберите конструкцию, о которой хотите узнать.</p> #}
             {{ _form.formula() }}

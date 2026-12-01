@@ -20,9 +20,15 @@ from app.models import Change
 
 
 COLORS = {
+    'source': "#00a383",
     'synt': "#636efa",
-    'sem': "#EF553B"
+    'sem': "#EF553B",
 }
+DEFAULT_COLOR = "#888888"
+# Bottom-to-top order of the lanes on the timeline
+LEVEL_ORDER = ('source', 'synt', 'sem')
+LANE_STEP = 0.012
+BAR_WIDTH = 0.01
 
 BASE_TYPES = Union[str, int, float]
 JSON = Union[
@@ -140,21 +146,19 @@ class ConstructionChangesPlot(BaseChangesPlot):
 
             self.elements[level]['last_attested'] = corrected_last_dates
 
+    def _lane_offset(self, lane: int) -> float:
+        n_lanes = max(getattr(self, 'n_lanes', 1), 1)
+        return (lane - n_lanes / 2) * LANE_STEP
+
     def _add_interval(
-        self, first_date_: datetime, last_date_: datetime, level: str, j: int,
+        self, first_date_: datetime, last_date_: datetime, level: str, lane: int,
         opacity=None, different_hover=None, pop: List[str]=None, showlegend=True
     ):
         if last_date_ is NO_DATE or first_date_ is NO_DATE:
-            print(first_date_, last_date_)
             return
 
         _x = (last_date_ - first_date_).total_seconds() * 1000
-
-        dir = {'synt': -1, 'sem': 1}[level]
-        print(level, self.name2num)
-        max_offset = -0.01 * (self.name2num.get(level, 3))
-        offset = dir * (max_offset + j * 0.01)  # former max_offset = -0.03
-        print(offset)
+        offset = self._lane_offset(lane)
 
         bar = {
             'alignmentgroup': 'True',
@@ -166,9 +170,9 @@ class ConstructionChangesPlot(BaseChangesPlot):
             #     f'{first_date_}-{last_date_}'
             # ),
             'legendgroup': level,
-            'marker': {'color': COLORS[level], 'opacity': 0.6},
+            'marker': {'color': COLORS.get(level, DEFAULT_COLOR), 'opacity': 0.6},
             'offset': offset,
-            'width': 0.01,
+            'width': BAR_WIDTH,
             'offsetgroup': level,
             'orientation': 'h',
             'showlegend': showlegend,
@@ -202,49 +206,53 @@ class ConstructionChangesPlot(BaseChangesPlot):
 
         self.bars.append(bar)
 
-        print("added bar")
-
     def make_bars(self) -> None:
         if self.first_date is not NO_DATE and self.first_date < self.MIN_DATE:
             min_date = self.first_date
         else:
             min_date = self.MIN_DATE
-        print(self.MIN_DATE, self.first_date, min_date)
         # min_date = min(self.MIN_DATE, self.first_date)
         if self.last_date is not NO_DATE and self.last_date > self.MAX_DATE:
             max_date = self.last_date
         else:
             max_date = self.MAX_DATE
-        # max_date = max(self.MAX_DATE, self.last_date)
 
         self.min_date = min_date
         self.max_date = max_date
 
-        for i, (level, level_data) in enumerate(self.elements.items()):
-            for j, (first_date_, last_date_) in enumerate(
-                    zip(level_data['first_attested'], level_data['last_attested'])
+        levels = sorted(
+            self.elements,
+            key=lambda lvl: (LEVEL_ORDER.index(lvl) if lvl in LEVEL_ORDER
+                             else len(LEVEL_ORDER), str(lvl)),
+        )
+        intervals = []
+        seen_levels = set()
+        for level in levels:
+            level_data = self.elements[level]
+            for first_date_, last_date_ in zip(
+                    level_data['first_attested'], level_data['last_attested']
             ):
-                if last_date_ is NO_DATE or first_date_ is NO_DATE:
-                    continue
-
                 if (not isinstance(first_date_, datetime)
-                    or not isinstance(last_date_, datetime)
-                ):
+                        or not isinstance(last_date_, datetime)):
                     continue
+                intervals.append((level, first_date_, last_date_))
 
-                print(level, level_data)
+        self.n_lanes = len(intervals)
+        half = (self.n_lanes / 2 + 1) * LANE_STEP
+        self.layout['yaxis']['range'] = [1 - half, 1 + half]
 
-                self._add_interval(first_date_, last_date_, level, j)
-                if self.add_transparent_early_late:
-                    args = dict(
-                        opacity=self.TRANSP_OPACITY, # pop=[],
-                        different_hover="Тип: %{data.name}<br><нет данных>",
-                        showlegend=False)
-
-                    self._add_interval(
-                        min_date, first_date_, level, j, **args)
-                    self._add_interval(
-                        last_date_, max_date, level, j, **args)
+        for lane, (level, first_date_, last_date_) in enumerate(intervals):
+            showlegend = level not in seen_levels
+            seen_levels.add(level)
+            self._add_interval(first_date_, last_date_, level, lane,
+                               showlegend=showlegend)
+            if self.add_transparent_early_late:
+                args = dict(
+                    opacity=self.TRANSP_OPACITY,
+                    different_hover="Тип: %{data.name}<br><нет данных>",
+                    showlegend=False)
+                self._add_interval(min_date, first_date_, level, lane, **args)
+                self._add_interval(last_date_, max_date, level, lane, **args)
 
     # def __add__(self, other):
 
@@ -257,26 +265,17 @@ class ConstructionChangesPlot(BaseChangesPlot):
 
         construction.num_elements = len(elements)
         construction.count_data_in_name()
-        print(construction.name2num)
-        # construction.make_name2bar_indices()/
-        print("added elements, counted data by name")
 
         construction.get_largest_date()
         construction.get_smallest_date()
 
         construction.process_dates()
-        print("processed dates")
-
         construction.make_bars()
-
-        print(f"made bars")
 
         min_date = construction.min_date
         max_date = construction.max_date
 
         construction.layout["xaxis"]["range"] = [min_date, max_date]
-
-        print("updated xaxis dates")
 
         return construction
 
@@ -295,8 +294,6 @@ class ConstructionChangesPlot(BaseChangesPlot):
             name = bar["name"]
             name2bar_indices.setdefault(name, []).append(i)
 
-        print(f"calculated name2bar_indices:\n{name2bar_indices}")
-
         self.name2bar_indices = name2bar_indices
         return name2bar_indices
 
@@ -304,7 +301,6 @@ class ConstructionChangesPlot(BaseChangesPlot):
         if not self.name2bar_indices:
             self.make_name2bar_indices()
 
-        print(f"name2bar_i:\n{self.name2bar_indices}")
 
         for name, bar_indices in self.name2bar_indices.items():
             bar_indices_to_hidelegend = bar_indices[1:]
@@ -414,7 +410,6 @@ class ConstructionSequentialChangesPlot(BaseChangesPlot):
         figure = go.Figure(layout=layout or self.layout)
 
         for item in self.items:
-            print(item)
             figure.add_bar(**item)
 
         return figure

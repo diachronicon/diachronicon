@@ -3,6 +3,9 @@ from sqlalchemy import select
 from app.database import db_session
 from app.models import Construction, GeneralInfo, Change, Constraint
 
+from app.debug_log import make_debug
+_debug = make_debug(__name__)
+
 
 def get_values(fieldname, session):
     for orm in (Construction, GeneralInfo, Change, Constraint):
@@ -43,7 +46,7 @@ def append2grammar_values_of(fieldnames, grammar_filename, session, **rule_forma
         formatted_rule = format_values2lexical_rule(fieldname, values,
                                                     **rule_format)
         append_to_file(grammar_filename, formatted_rule)
-        print(values, formatted_rule, sep='\n')
+        _debug(values, formatted_rule, sep='\n')
 
 
 if __name__ == "__main__":

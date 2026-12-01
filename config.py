@@ -3,88 +3,105 @@
 basedir = os.path.abspath(os.path.dirname(__file__))
 
 
+def _env_flag(name: str, default: bool = False) -> bool:
+    value = os.environ.get(name)
+    if value is None:
+        return default
+    return value.strip().lower() in ('1', 'true', 'yes', 'on')
+
+
 class Config(object):
     BASEDIR = basedir
 
-    SECRET_KEY = os.environ.get('SECRET_KEY') or 'constructicon-now-with-history-wow'
+    # Required in production (see create_app); the dev fallback is only used
+    # when FLASK_DEBUG / TESTING is on.
+    SECRET_KEY = os.environ.get('SECRET_KEY')
+    DEV_SECRET_KEY = 'diachronicon-dev-only-secret'
 
-    SQLALCHEMY_DATABASE_URI_TEMPLATE = 'sqlite:///' + basedir + '{}'
     SQLALCHEMY_DATABASE_URI = (
         os.environ.get('DATABASE_URL')
         or 'sqlite:///' + os.path.join(basedir, 'diachronicon.db')
     )
-    SQLALCHEMY_ECHO = os.environ.get('SQLALCHEMY_ECHO') == 'debug' or False
-    SQLALCHEMY_TRACK_MODIFICATIONS = False
+    SQLALCHEMY_ECHO = os.environ.get('SQLALCHEMY_ECHO') == 'debug'
 
     JINJA_OPTIONS = {
         'trim_blocks': True,
         'lstrip_blocks': True,
     }
-    LOGGING_FILE = os.environ.get('FLASK_LOGGING_FILE') or 'logs/base.log'
+
+    # Empty string → log to stderr only (what the Docker image uses)
+    LOGGING_FILE = os.environ.get(
+        'FLASK_LOGGING_FILE', os.path.join(basedir, 'logs', 'base.log')
+    )
+    LOG_LEVEL = os.environ.get('LOG_LEVEL', 'INFO').upper()
 
     # ------------------------------------------------------------------
     # Semantic / vector search
     # ------------------------------------------------------------------
-    # Model used to embed construction text fields.
     # 'paraphrase-multilingual-mpnet-base-v2' handles Russian well.
     EMBEDDING_MODEL = (
         os.environ.get('EMBEDDING_MODEL')
         or 'paraphrase-multilingual-mpnet-base-v2'
     )
+    # Recompute a construction's embeddings right after it is published.
+    EMBED_ON_PUBLISH = _env_flag('EMBED_ON_PUBLISH', True)
 
     # ------------------------------------------------------------------
-    # LLM integrations (annotation tool)
+    # Annotation tool
     # ------------------------------------------------------------------
-    OPENAI_API_KEY = os.environ.get('OPENAI_API_KEY')
-    ANTHROPIC_API_KEY = os.environ.get('ANTHROPIC_API_KEY')
-    GEMINI_API_KEY = os.environ.get('GEMINI_API_KEY')
+    # LLM-assisted annotation is kept in the code base but switched off.
+    ANNOTATION_LLM_ENABLED = _env_flag('ANNOTATION_LLM_ENABLED', False)
+    # False: "submit" publishes immediately.
+    # True:  "submit" puts the draft in the 'submitted' state for admin review.
+    ANNOTATION_REQUIRE_REVIEW = _env_flag('ANNOTATION_REQUIRE_REVIEW', False)
 
-    # Default models used when the annotator does not specify one
     OPENAI_DEFAULT_MODEL = os.environ.get('OPENAI_DEFAULT_MODEL') or 'gpt-4o'
     ANTHROPIC_DEFAULT_MODEL = (
         os.environ.get('ANTHROPIC_DEFAULT_MODEL') or 'claude-sonnet-4-5-20251001'
-    )
-    GEMINI_DEFAULT_MODEL = (
-        os.environ.get('GEMINI_DEFAULT_MODEL') or 'gemini-2.0-flash'
     )
 
 
 class TestConfig(Config):
     TESTING = True
-    SQLALCHEMY_ECHO = False
-    SQLALCHEMY_TRACK_MODIFICATIONS = False
-    LOGGING_FILE = os.environ.get('FLASK_LOGGING_FILE') or 'logs/test.log'
-    # Use an in-memory database for tests
-    SQLALCHEMY_DATABASE_URI = 'sqlite:///:memory:'
-    # Disable CSRF for test client POSTs
+    SECRET_KEY = 'test-secret'
     WTF_CSRF_ENABLED = False
+    SQLALCHEMY_ECHO = False
+    SQLALCHEMY_DATABASE_URI = 'sqlite:///:memory:'
+    EMBED_ON_PUBLISH = False
 
 
-loggingConfig = {
-    'version': 1,
-    'formatters': {
-        'default': {
-            'format': '[%(asctime)s] %(levelname)s in %(module)s: %(message)s',
-        }
-    },
-    'handlers': {
+def make_logging_config(logging_file: str, level: str = 'INFO') -> dict:
+    handlers = {
         'wsgi': {
             'class': 'logging.StreamHandler',
             'stream': 'ext://flask.logging.wsgi_errors_stream',
             'formatter': 'default',
         },
-        'file': {
+    }
+    if logging_file:
+        handlers['file'] = {
             'class': 'logging.handlers.RotatingFileHandler',
-            'filename': Config.LOGGING_FILE,
+            'filename': logging_file,
             'encoding': 'utf-8',
-            'maxBytes': 8 * 2 ** 23,   # 8 MB
+            'maxBytes': 8 * 2 ** 20,   # 8 MB
             'backupCount': 5,
             'formatter': 'default',
             'level': 'INFO',
+        }
+    return {
+        'version': 1,
+        'disable_existing_loggers': False,
+        'formatters': {
+            'default': {
+                'format': '[%(asctime)s] %(levelname)s in %(module)s: %(message)s',
+            }
         },
-    },
-    'root': {
-        'level': 'DEBUG',
-        'handlers': ['wsgi', 'file'],
-    },
-}
+        'handlers': handlers,
+        'root': {
+            'level': level,
+            'handlers': list(handlers),
+        },
+    }
+
+
+loggingConfig = make_logging_config(Config.LOGGING_FILE, Config.LOG_LEVEL)

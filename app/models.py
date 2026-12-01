@@ -1,6 +1,7 @@
 import typing as T
 from datetime import datetime
 from itertools import chain
+import re
 import logging
 
 from sqlalchemy import (
@@ -423,12 +424,14 @@ class Change(Base):
         """
         if not year or year == '-':
             return None
-        year_str = str(year).strip()
+        # en/em dashes are common in the source data ("1477–1480")
+        year_str = re.sub(r'\s*[–—]\s*', '-', str(year).strip())
         if year_str.isnumeric():
             return int(year_str)
         if '-' in year_str:
-            if year_str.endswith('-ые'):
-                return int(year_str.split('-')[0])
+            if year_str.endswith(('-ые', '-е')):
+                head = year_str.split('-')[0]
+                return int(head) if head.isnumeric() else None
             parts = year_str.split('-')
             if len(parts) == 2:
                 try:
@@ -512,9 +515,25 @@ class AnnotationDraft(Base):
     updated_at = Column(
         DateTime, default=datetime.utcnow, onupdate=datetime.utcnow
     )
+    # form_data of the construction when an "edit existing" draft was opened
+    base_snapshot = Column(Text, nullable=True)
+    published_at = Column(DateTime, nullable=True)
 
     construction = relationship("Construction", back_populates="annotation_drafts")
     annotator = relationship("User", back_populates="drafts")
+
+    # draft      — being edited, autosaved
+    # submitted  — waiting for admin review (only when ANNOTATION_REQUIRE_REVIEW)
+    # published  — written to the public tables; read-only from now on
+    OPEN_STATUSES = ('draft', 'submitted')
+
+    @property
+    def is_editable(self) -> bool:
+        return self.status == 'draft'
+
+    @property
+    def is_open(self) -> bool:
+        return self.status in self.OPEN_STATUSES
 
     def __repr__(self):
         return (

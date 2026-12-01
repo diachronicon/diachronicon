@@ -129,6 +129,7 @@ def build_index(
     published_only: bool = True,
     batch_size: int = 64,
     verbose: bool = False,
+    construction_ids: T.Optional[T.List[int]] = None,
 ) -> int:
     """Compute embeddings for all constructions and store in the database.
 
@@ -144,6 +145,9 @@ def build_index(
         Number of constructions to embed in each forward pass.
     verbose:
         Print progress to stdout.
+    construction_ids:
+        Only (re)embed these constructions. Their old rows are removed first,
+        so a field that has been emptied loses its stale embedding.
 
     Returns
     -------
@@ -159,6 +163,14 @@ def build_index(
     stmt = select(Construction)
     if published_only:
         stmt = stmt.where(Construction.is_published.is_(True))
+    if construction_ids is not None:
+        stmt = stmt.where(Construction.id.in_(construction_ids))
+        (
+            db_session.query(ConstructionEmbedding)
+            .filter(ConstructionEmbedding.construction_id.in_(construction_ids))
+            .delete(synchronize_session=False)
+        )
+        db_session.commit()
     constructions = db_session.execute(stmt).scalars().all()
 
     if not constructions:
@@ -236,6 +248,12 @@ def build_index(
         print(f"Done. {rows_written} embedding rows written.")
 
     return rows_written
+
+
+def embed_construction(construction_id: int, db_session: scoped_session) -> int:
+    """Refresh the embeddings of one construction (called after publishing)."""
+    return build_index(db_session, published_only=True,
+                       construction_ids=[construction_id])
 
 
 def semantic_search(

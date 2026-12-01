@@ -40,7 +40,7 @@ from app.search.search_form import (
     BoostrapSelectField,
     DataList,
 )
-from app.utils import find_unique
+from app.search.visibility import only_visible, visible_unique
 from app.models import SYNT_FUNCTION_OF_ANCHOR_VALUES, UNKNOWN_SYNT_FUNCTION_OF_ANCHOR
 
 logger = logging.getLogger(f"diachronicon.{__name__}")
@@ -90,7 +90,7 @@ class ConstructionForm(FlaskForm):
     formula = BootstrapStringField(label="Формула")
 
     _meaning_datalist_id = "meaning_values"
-    _meaning_values = find_unique(Construction, "contemporary_meaning")
+    _meaning_values = lambda: visible_unique(Construction.contemporary_meaning)
     _meaning_datalist = DataList(id=_meaning_datalist_id,
                                  literal_options=_meaning_values)
     contemporary_meaning = BootstrapStringField(
@@ -189,7 +189,7 @@ class ChangeForm(FlaskForm):
     )
 
     _type_datalist_id = "types_of_change_values"
-    _types_of_change = find_unique(Change, "type_of_change")
+    _types_of_change = lambda: visible_unique(Change.type_of_change)
     _type_datalist = DataList(id=_type_datalist_id,
                               literal_options=_types_of_change)
     type_of_change = BootstrapStringField(
@@ -199,7 +199,7 @@ class ChangeForm(FlaskForm):
     )
 
     _subtype_datalist_id = "subtypes_of_change_values"
-    _subtypes_of_change = find_unique(Change, "subtype_of_change")
+    _subtypes_of_change = lambda: visible_unique(Change.subtype_of_change)
     _subtype_datalist = DataList(id=_subtype_datalist_id,
                                  literal_options=_subtypes_of_change)
     subtype_of_change = BootstrapStringField(
@@ -308,7 +308,7 @@ def search():
     if has_exact:
         query: SQLQuery = default_sqlquery()
         query.parse_form(form_data)
-        stmt = query.query()
+        stmt = only_visible(query.query())
 
         # If semantic pre-filtering produced IDs, constrain the SQL to those
         if semantic_ids is not None:
@@ -331,8 +331,8 @@ def search():
                 )
                 .join_from(Construction, GeneralInfo, isouter=True)
                 .where(Construction.id.in_(semantic_ids))
-                .where(Construction.is_published.is_(True))
             )
+            stmt = only_visible(stmt)
             with current_app.engine.connect() as conn:
                 rows = conn.execute(stmt).mappings().all()
 

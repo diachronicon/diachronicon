@@ -1,18 +1,16 @@
 """
-Annotation blueprint routes.
+Annotation blueprint routes (URL prefix: /annotation).
 
-URL prefix: /annotation
+All routes require an annotator or admin account.
 
-All routes require @login_required + @annotator_required.
-
-Routes
-------
-GET  /annotation/                     — list current user's drafts
-GET  /annotation/new                  — create blank draft, redirect to form
-GET  /annotation/<draft_id>           — open draft form
-POST /annotation/<draft_id>/save      — JSON autosave
-POST /annotation/<draft_id>/llm       — trigger LLM annotation
-POST /annotation/<draft_id>/submit    — finalise and publish
+GET  /annotation/                        drafts + list of constructions to edit
+GET  /annotation/new                     create a blank draft → form
+GET  /annotation/edit/<construction_id>  open (or reuse) a draft for an existing construction
+GET  /annotation/<draft_id>              the form
+POST /annotation/<draft_id>/save         JSON autosave; returns validation issues
+POST /annotation/<draft_id>/submit       publish (or send to review if ANNOTATION_REQUIRE_REVIEW)
+POST /annotation/<draft_id>/delete       delete an unpublished draft
+POST /annotation/<draft_id>/llm          LLM auto-annotation (404 unless ANNOTATION_LLM_ENABLED)
 """
 from __future__ import annotations
 
@@ -31,11 +29,24 @@ from flask import (
     url_for,
 )
 from flask_login import current_user, login_required
+from sqlalchemy import or_, select
+from sqlalchemy.orm import selectinload
 
 from app.annotation import bp
-from app.annotation.constants import CHANGE_TAXONOMY_JSON_SAFE
-from app.annotation.llm import LLMError, get_client
-from app.annotation.parser import parse_llm_report, serialize_form
+from app.annotation.constants import (
+    CHANGE_TAXONOMY,
+    LEVEL_LABELS,
+    SUBTYPE_DESCRIPTIONS,
+    SYNT_FUNCTION_OF_ANCHOR_VALUES,
+)
+from app.annotation.form_data import (
+    construction_to_form_data,
+    empty_change,
+    empty_form_data,
+    normalize_form_data,
+    validate_form_data,
+)
+from app.annotation.publish import PublishError, publish_draft, refresh_search_index
 from app.auth.utils import annotator_required
 
 logger = logging.getLogger(f'diachronicon.{__name__}')
@@ -45,150 +56,180 @@ logger = logging.getLogger(f'diachronicon.{__name__}')
 # Helpers
 # ---------------------------------------------------------------------------
 
+def _session():
+    return current_app.db_session
+
+
+def _can_access(draft) -> bool:
+    return current_user.role == 'admin' or draft.annotator_id == current_user.id
+
+
 def _get_draft_or_404(draft_id: int):
     from app.models import AnnotationDraft
-    draft = current_app.db_session.get(AnnotationDraft, draft_id)
+    draft = _session().get(AnnotationDraft, draft_id)
     if draft is None:
         abort(404)
-    if current_user.role != 'admin' and draft.annotator_id != current_user.id:
+    if not _can_access(draft):
         abort(403)
     return draft
 
 
-def _publish_draft(draft, db_session) -> None:
-    """Create Construction + related records from draft.form_data and publish.
-
-    Mutates *draft* (sets construction_id, status). Does NOT commit.
-    """
-    from app.models import Change, Constraint, Construction, GeneralInfo
-
+def _load_form_data(draft) -> dict:
     try:
-        data = json.loads(draft.form_data or '{}')
-    except json.JSONDecodeError:
-        data = {}
+        raw = json.loads(draft.form_data or '{}')
+    except (TypeError, json.JSONDecodeError):
+        raw = {}
+    return normalize_form_data(raw)
 
-    # --- Construction -------------------------------------------------------
-    construction = Construction(
-        formula=data.get('formula') or '',
-        contemporary_meaning=data.get('contemporary_meaning') or '',
-        variation=data.get('variation') or '',
-        in_rus_constructicon=bool(data.get('in_rus_constructicon', False)),
-        rus_constructicon_id=data.get('rus_constructicon_id'),
-        synt_function_of_anchor=data.get('synt_function_of_anchor') or '',
-        anchor_schema=data.get('anchor_schema') or '',
-        anchor_ru=data.get('anchor_ru') or '',
-        anchor_eng=data.get('anchor_eng') or '',
-        is_published=True,
-        is_draft=False,
-    )
-    db_session.add(construction)
-    db_session.flush()
 
-    # --- GeneralInfo --------------------------------------------------------
-    general_info = GeneralInfo(
-        construction_id=construction.id,
-        name=data.get('name') or '',
-        group_number=data.get('group_number') or '',
-        annotated_sample=data.get('annotated_sample') or '',
-        status='ready',
-    )
-    db_session.add(general_info)
+def _issues_json(data: dict) -> dict:
+    errors, warnings = validate_form_data(data)
+    return {
+        'errors': [i.to_dict() for i in errors],
+        'warnings': [i.to_dict() for i in warnings],
+    }
 
-    # --- Changes ------------------------------------------------------------
-    for ch_data in (data.get('changes') or []):
-        if not isinstance(ch_data, dict):
-            continue
 
-        # Merge change_name into comment for storage
-        # (change_name is annotation-workflow metadata; comment is the DB field)
-        change_name = ch_data.get('change_name') or ''
-        comment = ch_data.get('comment') or ''
-        if change_name and change_name not in comment:
-            comment = f'[{change_name}]\n\n{comment}' if comment else f'[{change_name}]'
-
-        change = Change(
-            construction_id=construction.id,
-            stage=ch_data.get('stage') or '',
-            former_change=ch_data.get('former_change') or '',
-            level=ch_data.get('level') or '',
-            type_of_change=ch_data.get('type_of_change') or '',
-            subtype_of_change=ch_data.get('subtype_of_change') or '',
-            first_attested=ch_data.get('first_attested') or '',
-            last_attested=ch_data.get('last_attested') or '',
-            first_example=ch_data.get('first_example') or '',
-            last_example=ch_data.get('last_example') or '',
-            comment=comment,
-        )
-        change.first_attested_year = Change.parse_year(change.first_attested)
-        change.last_attested_year  = Change.parse_year(change.last_attested)
-
-        db_session.add(change)
-        db_session.flush()
-
-        for con_data in (ch_data.get('constraints') or []):
-            if not isinstance(con_data, dict):
-                continue
-            db_session.add(Constraint(
-                change_id=change.id,
-                construction_id=construction.id,
-                element=con_data.get('element') or '',
-                syntactic=con_data.get('syntactic') or '',
-                semantic=con_data.get('semantic') or '',
-            ))
-
-    draft.construction_id = construction.id
-    draft.status = 'submitted'
+def _not_editable_response(draft):
+    message = {
+        'published': 'Черновик уже опубликован и доступен только для чтения.',
+        'submitted': 'Черновик отправлен на проверку и доступен только для чтения.',
+    }.get(draft.status, 'Черновик нельзя изменить.')
+    return jsonify({'status': 'error', 'error': message}), 409
 
 
 # ---------------------------------------------------------------------------
-# Routes
+# Index
 # ---------------------------------------------------------------------------
 
 @bp.route('/', methods=['GET'])
 @login_required
 @annotator_required
 def index():
-    from app.models import AnnotationDraft
-    session = current_app.db_session
+    from app.models import AnnotationDraft, Construction, GeneralInfo
 
-    if current_user.role == 'admin':
-        drafts = (
-            session.query(AnnotationDraft)
-            .order_by(AnnotationDraft.updated_at.desc())
-            .all()
-        )
-    else:
-        drafts = (
-            session.query(AnnotationDraft)
-            .filter_by(annotator_id=current_user.id)
-            .order_by(AnnotationDraft.updated_at.desc())
-            .all()
-        )
+    session = _session()
+    drafts_q = session.query(AnnotationDraft).options(
+        selectinload(AnnotationDraft.annotator),
+        selectinload(AnnotationDraft.construction),
+    ).order_by(AnnotationDraft.updated_at.desc())
+    if current_user.role != 'admin':
+        drafts_q = drafts_q.filter(AnnotationDraft.annotator_id == current_user.id)
+    drafts = drafts_q.all()
+    open_drafts = [d for d in drafts if d.is_open]
+    published_drafts = [d for d in drafts if d.status == 'published']
+
+    # Constructions that can be edited, with search + status filter
+    q = (request.args.get('q') or '').strip()
+    status = request.args.get('status') or 'all'
+    stmt = (
+        select(Construction, GeneralInfo.name)
+        .join(GeneralInfo, GeneralInfo.construction_id == Construction.id, isouter=True)
+        .order_by(Construction.is_published, GeneralInfo.name, Construction.id)
+    )
+    if q:
+        like = f'%{q}%'
+        stmt = stmt.where(or_(GeneralInfo.name.ilike(like),
+                              Construction.formula.ilike(like)))
+    if status == 'draft':
+        stmt = stmt.where(Construction.is_published.is_(False))
+    elif status == 'published':
+        stmt = stmt.where(Construction.is_published.is_(True))
+    constructions = session.execute(stmt).all()
+
+    # Who is currently editing what
+    editing = {
+        d.construction_id: d
+        for d in session.query(AnnotationDraft)
+        .options(selectinload(AnnotationDraft.annotator))
+        .filter(AnnotationDraft.construction_id.isnot(None),
+                AnnotationDraft.status.in_(AnnotationDraft.OPEN_STATUSES))
+    }
 
     return render_template(
         'annotation/index.html',
         title='Аннотирование',
-        drafts=drafts,
+        open_drafts=open_drafts,
+        published_drafts=published_drafts,
+        constructions=constructions,
+        editing=editing,
+        q=q,
+        status=status,
     )
 
+
+# ---------------------------------------------------------------------------
+# Create / open drafts
+# ---------------------------------------------------------------------------
 
 @bp.route('/new', methods=['GET'])
 @login_required
 @annotator_required
 def new():
     from app.models import AnnotationDraft
-    session = current_app.db_session
 
+    data = empty_form_data()
+    data['changes'] = [empty_change(1)]
     draft = AnnotationDraft(
         construction_id=None,
         annotator_id=current_user.id,
-        form_data='{}',
+        form_data=json.dumps(data, ensure_ascii=False),
+        status='draft',
+    )
+    session = _session()
+    session.add(draft)
+    session.commit()
+    logger.info('New draft %d created by user %d', draft.id, current_user.id)
+    return redirect(url_for('annotation.form', draft_id=draft.id))
+
+
+@bp.route('/edit/<int:construction_id>', methods=['GET'])
+@login_required
+@annotator_required
+def edit_construction(construction_id: int):
+    """Open the construction in the form. One open draft per construction."""
+    from app.models import AnnotationDraft, Change, Construction
+
+    session = _session()
+    existing = (
+        session.query(AnnotationDraft)
+        .filter(AnnotationDraft.construction_id == construction_id,
+                AnnotationDraft.status.in_(AnnotationDraft.OPEN_STATUSES))
+        .order_by(AnnotationDraft.id)
+        .first()
+    )
+    if existing is not None:
+        if _can_access(existing):
+            return redirect(url_for('annotation.form', draft_id=existing.id))
+        flash(f'Эту конструкцию уже редактирует {existing.annotator.username} '
+              f'(черновик #{existing.id}).', 'warning')
+        return redirect(url_for('annotation.index'))
+
+    construction = session.execute(
+        select(Construction)
+        .options(
+            selectinload(Construction.general_info),
+            selectinload(Construction.changes).selectinload(Change.previous_changes),
+            selectinload(Construction.changes).selectinload(Change.constraints),
+        )
+        .where(Construction.id == construction_id)
+    ).scalars().first()
+    if construction is None:
+        abort(404)
+
+    data = construction_to_form_data(construction)
+    snapshot = json.dumps(data, ensure_ascii=False)
+    draft = AnnotationDraft(
+        construction_id=construction.id,
+        annotator_id=current_user.id,
+        form_data=snapshot,
+        base_snapshot=snapshot,
         status='draft',
     )
     session.add(draft)
     session.commit()
-
-    logger.info('New draft %d created by user %d', draft.id, current_user.id)
+    logger.info('Draft %d opened for construction %d by user %d',
+                draft.id, construction.id, current_user.id)
     return redirect(url_for('annotation.form', draft_id=draft.id))
 
 
@@ -197,98 +238,49 @@ def new():
 @annotator_required
 def form(draft_id: int):
     draft = _get_draft_or_404(draft_id)
-
-    try:
-        form_data = json.loads(draft.form_data or '{}')
-    except json.JSONDecodeError:
-        form_data = {}
+    data = _load_form_data(draft)
+    if draft.is_editable and not data['changes']:
+        data['changes'] = [empty_change(1)]
 
     return render_template(
         'annotation/form.html',
         title=f'Аннотирование — черновик #{draft.id}',
         draft=draft,
-        form_data=form_data,
-        taxonomy=CHANGE_TAXONOMY_JSON_SAFE,
+        form_data=data,
+        issues=_issues_json(data),
+        taxonomy=CHANGE_TAXONOMY,
+        level_labels=LEVEL_LABELS,
+        subtype_descriptions=SUBTYPE_DESCRIPTIONS,
+        synt_functions=SYNT_FUNCTION_OF_ANCHOR_VALUES,
+        require_review=current_app.config.get('ANNOTATION_REQUIRE_REVIEW', False),
     )
 
+
+# ---------------------------------------------------------------------------
+# Save / submit / delete
+# ---------------------------------------------------------------------------
 
 @bp.route('/<int:draft_id>/save', methods=['POST'])
 @login_required
 @annotator_required
 def save(draft_id: int):
     draft = _get_draft_or_404(draft_id)
+    if not draft.is_editable:
+        return _not_editable_response(draft)
 
-    if draft.status == 'submitted':
-        return jsonify({'error': 'Эта аннотация уже опубликована.'}), 400
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({'status': 'error', 'error': 'Пустой или неверный запрос.'}), 400
 
-    payload = request.get_json(silent=True) or {}
-    cleaned = serialize_form(payload)
-
-    draft.form_data  = json.dumps(cleaned, ensure_ascii=False)
+    data = normalize_form_data(payload)
+    draft.form_data = json.dumps(data, ensure_ascii=False)
     draft.updated_at = datetime.utcnow()
-    current_app.db_session.commit()
+    _session().commit()
 
     return jsonify({
         'status': 'ok',
         'updated_at': draft.updated_at.strftime('%H:%M:%S'),
-    })
-
-
-@bp.route('/<int:draft_id>/llm', methods=['POST'])
-@login_required
-@annotator_required
-def llm(draft_id: int):
-    draft = _get_draft_or_404(draft_id)
-
-    if draft.status == 'submitted':
-        return jsonify({'error': 'Эта аннотация уже опубликована.'}), 400
-
-    payload = request.get_json(silent=True) or {}
-    provider  = (payload.get('provider') or '').strip()
-    api_key   = (payload.get('api_key')  or '').strip()
-    model     = (payload.get('model')    or '').strip() or None
-
-    # Current form state used as context for the LLM
-    current_form_data = payload.get('form_data') or {}
-    construction_text = (
-        current_form_data.get('contemporary_meaning')
-        or current_form_data.get('name')
-        or ''
-    )
-    formula = current_form_data.get('formula') or ''
-
-    # Annotator-supplied corpus notes / extracts (free-text field in the form)
-    notes = (payload.get('notes') or current_form_data.get('notes') or '').strip()
-
-    try:
-        client      = get_client(provider, api_key, model)
-        raw_report  = client.annotate(construction_text, formula, notes)
-    except LLMError as exc:
-        logger.warning('LLM error (%s): %s', exc.provider, exc)
-        return jsonify(exc.to_dict()), 400
-
-    parsed = parse_llm_report(raw_report)
-
-    if '_parse_error' in parsed:
-        return jsonify({
-            'error':      parsed['_parse_error'],
-            'provider':   provider,
-            'raw_report': raw_report,   # return raw so annotator can inspect
-        }), 422
-
-    # Persist provider/model metadata
-    draft.llm_provider = provider
-    draft.llm_model    = model or client.model
-    current_app.db_session.commit()
-
-    logger.info(
-        'LLM annotation complete for draft %d (provider=%s, model=%s, changes=%d)',
-        draft_id, provider, draft.llm_model, len(parsed.get('changes', [])),
-    )
-    return jsonify({
-        'status':     'ok',
-        'data':       parsed,
-        'raw_report': raw_report,   # returned so the UI can show it if needed
+        **_issues_json(data),
     })
 
 
@@ -297,25 +289,120 @@ def llm(draft_id: int):
 @annotator_required
 def submit(draft_id: int):
     draft = _get_draft_or_404(draft_id)
+    if not draft.is_editable:
+        return _not_editable_response(draft)
 
-    if draft.status == 'submitted':
-        flash('Эта аннотация уже опубликована.', 'warning')
-        return redirect(url_for('annotation.index'))
-
+    session = _session()
     payload = request.get_json(silent=True)
-    if payload:
-        cleaned = serialize_form(payload)
-        draft.form_data = json.dumps(cleaned, ensure_ascii=False)
+    if isinstance(payload, dict):
+        draft.form_data = json.dumps(normalize_form_data(payload), ensure_ascii=False)
+        draft.updated_at = datetime.utcnow()
+        session.commit()
+
+    data = _load_form_data(draft)
+    issues = _issues_json(data)
+    if issues['errors']:
+        return jsonify({'status': 'invalid', **issues}), 422
+
+    # Review queue (switched off for now): park the draft for an admin.
+    if current_app.config.get('ANNOTATION_REQUIRE_REVIEW', False):
+        draft.status = 'submitted'
+        draft.updated_at = datetime.utcnow()
+        session.commit()
+        flash('Черновик отправлен на проверку.', 'success')
+        return jsonify({'status': 'ok', 'redirect': url_for('annotation.index')})
 
     try:
-        _publish_draft(draft, current_app.db_session)
-        current_app.db_session.commit()
-    except Exception as exc:
-        current_app.db_session.rollback()
+        construction = publish_draft(draft, session)
+        session.commit()
+    except PublishError as exc:
+        session.rollback()
+        return jsonify({
+            'status': 'invalid',
+            'errors': [i.to_dict() for i in exc.issues],
+            'warnings': issues['warnings'],
+        }), 422
+    except Exception:
+        session.rollback()
         logger.exception('Failed to publish draft %d', draft_id)
-        flash(f'Ошибка при публикации: {exc}', 'danger')
-        return redirect(url_for('annotation.form', draft_id=draft_id))
+        return jsonify({
+            'status': 'error',
+            'error': 'Не удалось опубликовать: внутренняя ошибка. '
+                     'Черновик сохранён; сообщите администратору.',
+        }), 500
 
-    flash('Конструкция опубликована!', 'success')
-    logger.info('Draft %d published as construction %d', draft_id, draft.construction_id)
+    construction_id = construction.id
+    if current_app.config.get('EMBED_ON_PUBLISH', True):
+        refresh_search_index(construction_id, session)
+
+    flash('Конструкция опубликована.', 'success')
+    return jsonify({
+        'status': 'ok',
+        'construction_id': construction_id,
+        'redirect': url_for('search.construction', index=construction_id),
+    })
+
+
+@bp.route('/<int:draft_id>/delete', methods=['POST'])
+@login_required
+@annotator_required
+def delete(draft_id: int):
+    draft = _get_draft_or_404(draft_id)
+    if draft.status == 'published':
+        flash('Опубликованный черновик удалить нельзя: он хранит историю правок.',
+              'warning')
+        return redirect(url_for('annotation.index'))
+
+    session = _session()
+    session.delete(draft)
+    session.commit()
+    flash(f'Черновик #{draft_id} удалён.', 'success')
     return redirect(url_for('annotation.index'))
+
+
+# ---------------------------------------------------------------------------
+# LLM (kept, switched off by ANNOTATION_LLM_ENABLED)
+# ---------------------------------------------------------------------------
+
+@bp.route('/<int:draft_id>/llm', methods=['POST'])
+@login_required
+@annotator_required
+def llm(draft_id: int):
+    if not current_app.config.get('ANNOTATION_LLM_ENABLED', False):
+        abort(404)
+
+    from app.annotation.llm import LLMError, get_client
+    from app.annotation.parser import parse_llm_report
+
+    draft = _get_draft_or_404(draft_id)
+    if not draft.is_editable:
+        return _not_editable_response(draft)
+
+    payload = request.get_json(silent=True) or {}
+    provider = (payload.get('provider') or '').strip()
+    api_key = (payload.get('api_key') or '').strip()
+    model = (payload.get('model') or '').strip() or None
+    current = normalize_form_data(payload.get('form_data') or {})
+    construction_text = current['contemporary_meaning'] or current['name']
+    notes = (payload.get('notes') or '').strip()
+
+    try:
+        client = get_client(provider, api_key, model)
+        raw_report = client.annotate(construction_text, current['formula'], notes)
+    except LLMError as exc:
+        logger.warning('LLM error (%s): %s', exc.provider, exc)
+        return jsonify(exc.to_dict()), 400
+
+    parsed = parse_llm_report(raw_report)
+    if '_parse_error' in parsed:
+        return jsonify({'error': parsed['_parse_error'], 'provider': provider,
+                        'raw_report': raw_report}), 422
+
+    draft.llm_provider = provider
+    draft.llm_model = model or client.model
+    _session().commit()
+
+    # Keep what the annotator already filled in at construction level
+    merged = dict(current)
+    merged['changes'] = normalize_form_data(parsed)['changes']
+    return jsonify({'status': 'ok', 'data': merged, 'raw_report': raw_report})

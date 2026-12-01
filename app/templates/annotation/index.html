@@ -1,80 +1,162 @@
 {% extends "layout.html" %}
 
+{% macro draft_title(draft) -%}
+    {%- set fd = draft.form_data | from_json -%}
+    <span>{{ fd.get('name') or '—' }}</span>
+    {% if fd.get('formula') %}<br><span class="font-monospace small text-muted">{{ fd.get('formula') }}</span>{% endif %}
+{%- endmacro %}
+
+{% macro draft_kind(draft) -%}
+    {% if draft.construction_id %}
+        правка <a href="{{ url_for('search.construction', index=draft.construction_id) }}">#{{ draft.construction_id }}</a>
+    {% else %}
+        новая конструкция
+    {% endif %}
+{%- endmacro %}
+
 {% block content %}
-<div class="container mt-4">
+<div class="container mt-4 mb-5">
 
     <div class="d-flex justify-content-between align-items-center mb-4">
         <h2 class="mb-0">Аннотирование</h2>
-        <a href="{{ url_for('annotation.new') }}" class="btn btn-primary">
-            + Новая аннотация
-        </a>
+        <a href="{{ url_for('annotation.new') }}" class="btn btn-primary">+ Новая конструкция</a>
     </div>
 
-    {% if drafts %}
-        {% if current_user.role == 'admin' %}
-            {# Admin sees all drafts grouped by status #}
-            {% set submitted = drafts | selectattr('status', 'eq', 'submitted') | list %}
-            {% set in_progress = drafts | rejectattr('status', 'eq', 'submitted') | list %}
-
-            {% if submitted %}
-            <h5 class="text-muted mb-2">Ожидают проверки</h5>
-            <table class="table table-hover mb-4">
-                <thead class="table-light">
-                    <tr>
-                        <th>#</th>
-                        <th>Название / формула</th>
-                        <th>Аннотатор</th>
-                        <th>LLM</th>
-                        <th>Обновлено</th>
-                        <th></th>
-                    </tr>
-                </thead>
-                <tbody>
-                    {% for draft in submitted %}
-                    {% set fd = draft.form_data | from_json %}
-                    <tr>
-                        <td class="text-muted">{{ draft.id }}</td>
-                        <td>
-                            {{ fd.get('name') or fd.get('formula') or '—' }}
-                        </td>
-                        <td>{{ draft.annotator.username }}</td>
-                        <td>
-                            {% if draft.llm_provider %}
-                                <span class="badge bg-secondary">{{ draft.llm_provider }}</span>
-                            {% else %}—{% endif %}
-                        </td>
-                        <td class="text-muted small">
-                            {{ draft.updated_at.strftime('%d.%m.%Y %H:%M') if draft.updated_at else '—' }}
-                        </td>
-                        <td>
-                            <a href="{{ url_for('annotation.form', draft_id=draft.id) }}"
-                               class="btn btn-sm btn-outline-secondary">Открыть</a>
-                        </td>
-                    </tr>
-                    {% endfor %}
-                </tbody>
-            </table>
-            {% endif %}
-
-            {% if in_progress %}
-            <h5 class="text-muted mb-2">В работе</h5>
-            {% set drafts_to_show = in_progress %}
-            {% include 'annotation/_drafts_table.html' %}
-            {% endif %}
-
-        {% else %}
-            {# Annotator sees their own drafts #}
-            {% set drafts_to_show = drafts %}
-            {% include 'annotation/_drafts_table.html' %}
-        {% endif %}
-
+    {# ── Open drafts ─────────────────────────────────────────────────────── #}
+    <h5 class="mb-2">{{ 'Открытые черновики' if current_user.role == 'admin' else 'Мои черновики' }}</h5>
+    {% if open_drafts %}
+    <table class="table table-hover align-middle">
+        <thead class="table-light">
+            <tr>
+                <th>#</th>
+                <th>Название / формула</th>
+                <th>Что это</th>
+                {% if current_user.role == 'admin' %}<th>Аннотатор</th>{% endif %}
+                <th>Статус</th>
+                <th>Обновлено</th>
+                <th></th>
+            </tr>
+        </thead>
+        <tbody>
+        {% for draft in open_drafts %}
+            <tr>
+                <td class="text-muted">{{ draft.id }}</td>
+                <td>{{ draft_title(draft) }}</td>
+                <td class="small">{{ draft_kind(draft) }}</td>
+                {% if current_user.role == 'admin' %}<td>{{ draft.annotator.username }}</td>{% endif %}
+                <td>
+                    {% if draft.status == 'submitted' %}
+                        <span class="badge bg-info text-dark">на проверке</span>
+                    {% else %}
+                        <span class="badge bg-warning text-dark">черновик</span>
+                    {% endif %}
+                </td>
+                <td class="text-muted small">{{ draft.updated_at.strftime('%d.%m.%Y %H:%M') if draft.updated_at else '—' }}</td>
+                <td class="text-end text-nowrap">
+                    <a href="{{ url_for('annotation.form', draft_id=draft.id) }}" class="btn btn-sm btn-primary">Открыть</a>
+                    <form method="post" action="{{ url_for('annotation.delete', draft_id=draft.id) }}" class="d-inline"
+                          onsubmit="return confirm('Удалить черновик #{{ draft.id }}? Опубликованные данные не изменятся.');">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <button type="submit" class="btn btn-sm btn-outline-danger">Удалить</button>
+                    </form>
+                </td>
+            </tr>
+        {% endfor %}
+        </tbody>
+    </table>
     {% else %}
-        <div class="text-muted py-5 text-center">
-            <p>У вас пока нет черновиков.</p>
-            <a href="{{ url_for('annotation.new') }}" class="btn btn-outline-primary mt-2">
-                Начать аннотацию
-            </a>
+    <p class="text-muted">Открытых черновиков нет. Создайте новую конструкцию или выберите существующую ниже.</p>
+    {% endif %}
+
+    {# ── Constructions ───────────────────────────────────────────────────── #}
+    <h5 class="mt-5 mb-2">Конструкции в базе</h5>
+    <form class="row g-2 mb-3" method="get" action="{{ url_for('annotation.index') }}">
+        <div class="col-md-6">
+            <input type="search" name="q" value="{{ q }}" class="form-control"
+                   placeholder="Название или формула">
         </div>
+        <div class="col-md-3">
+            <select name="status" class="form-select">
+                <option value="all" {{ 'selected' if status == 'all' }}>Все</option>
+                <option value="draft" {{ 'selected' if status == 'draft' }}>Неопубликованные</option>
+                <option value="published" {{ 'selected' if status == 'published' }}>Опубликованные</option>
+            </select>
+        </div>
+        <div class="col-md-3">
+            <button class="btn btn-outline-secondary w-100" type="submit">Найти</button>
+        </div>
+    </form>
+
+    <table class="table table-sm table-hover align-middle">
+        <thead class="table-light">
+            <tr>
+                <th>#</th>
+                <th>Название</th>
+                <th>Формула</th>
+                <th>Статус</th>
+                <th></th>
+            </tr>
+        </thead>
+        <tbody>
+        {% for construction, name in constructions %}
+            {% set busy = editing.get(construction.id) %}
+            <tr>
+                <td class="text-muted">{{ construction.id }}</td>
+                <td><a href="{{ url_for('search.construction', index=construction.id) }}">{{ name or '—' }}</a></td>
+                <td class="font-monospace small">{{ construction.formula }}</td>
+                <td>
+                    {% if construction.is_published %}
+                        <span class="badge bg-success">опубликовано</span>
+                    {% else %}
+                        <span class="badge bg-warning text-dark">не опубликовано</span>
+                    {% endif %}
+                </td>
+                <td class="text-end text-nowrap">
+                    {% if busy and busy.annotator_id != current_user.id and current_user.role != 'admin' %}
+                        <span class="small text-muted">редактирует {{ busy.annotator.username }}</span>
+                    {% else %}
+                        <a class="btn btn-sm btn-outline-primary"
+                           href="{{ url_for('annotation.edit_construction', construction_id=construction.id) }}">
+                            {{ 'Продолжить' if busy else 'Редактировать' }}
+                        </a>
+                    {% endif %}
+                </td>
+            </tr>
+        {% else %}
+            <tr><td colspan="5" class="text-muted">Ничего не найдено.</td></tr>
+        {% endfor %}
+        </tbody>
+    </table>
+
+    {# ── History ─────────────────────────────────────────────────────────── #}
+    {% if published_drafts %}
+    <h5 class="mt-5 mb-2">Опубликованные черновики</h5>
+    <table class="table table-sm align-middle">
+        <thead class="table-light">
+            <tr>
+                <th>#</th>
+                <th>Название / формула</th>
+                <th>Что это</th>
+                {% if current_user.role == 'admin' %}<th>Аннотатор</th>{% endif %}
+                <th>Опубликовано</th>
+                <th></th>
+            </tr>
+        </thead>
+        <tbody>
+        {% for draft in published_drafts %}
+            <tr>
+                <td class="text-muted">{{ draft.id }}</td>
+                <td>{{ draft_title(draft) }}</td>
+                <td class="small">{{ draft_kind(draft) }}</td>
+                {% if current_user.role == 'admin' %}<td>{{ draft.annotator.username }}</td>{% endif %}
+                <td class="text-muted small">{{ draft.published_at.strftime('%d.%m.%Y %H:%M') if draft.published_at else '—' }}</td>
+                <td class="text-end">
+                    <a href="{{ url_for('annotation.form', draft_id=draft.id) }}" class="btn btn-sm btn-outline-secondary">Просмотр</a>
+                </td>
+            </tr>
+        {% endfor %}
+        </tbody>
+    </table>
     {% endif %}
 
 </div>
