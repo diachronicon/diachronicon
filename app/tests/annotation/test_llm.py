@@ -83,7 +83,7 @@ class TestSystemPrompt:
 
     def test_contains_key_subtypes(self):
         for subtype in ['metaphor', 'metonymy', 'deidiomatization',
-                        'Compositional source', 'Idiomatic source',
+                        'compositional source', 'idiomatic source',
                         'pragmaticalization of a routine']:
             assert subtype in SYSTEM_PROMPT, f'Missing subtype: {subtype}'
 
