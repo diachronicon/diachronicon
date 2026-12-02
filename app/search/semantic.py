@@ -1,259 +1,247 @@
 """app/search/semantic.py
 
-Vector (semantic) search over construction text fields.
+Semantic search over construction text fields.
 
-The sentence-transformers model is loaded lazily on first use so the app
-starts normally even before the model has been downloaded.
+Model: paraphrase-multilingual-mpnet-base-v2, int8-quantised, run with ONNX
+Runtime (no PyTorch); see app/search/embedding_model.py. It is loaded lazily
+on first use, so pages that don't need it never pay for it (~0.6 GB).
 
 Public API
 ----------
-build_index(db_session, published_only=True)
-    Embed all constructions and persist to ConstructionEmbedding table.
-
+build_index(db_session, published_only=True, construction_ids=None)
+    Embed constructions and store the vectors in ConstructionEmbedding.
+embed_construction(construction_id, db_session)
+    Refresh one construction (called after publishing).
+needs_rebuild(db_session)
+    True if stored vectors are missing or were made by another model.
 semantic_search(query_text, db_session, top_k=20)
-    Return [(construction_id, score), ...] ranked by cosine similarity.
+    [(construction_id, score), ...] ranked by weighted cosine similarity.
 
 Fields and weights
 ------------------
-Three fields are embedded per construction:
-
   contemporary_meaning  — the semantic label (weight 1.0)
   variation             — variant forms (weight 0.5)
-  change_comment        — all Change.comment values concatenated (weight 2.0)
-
-The free-text annotations in change_comment are the richest semantic signal
-and are therefore given the highest weight when combining scores.
+  change_comment        — all Change.comment values joined (weight 2.0)
+The free-text change comments are the richest semantic signal.
 """
 from __future__ import annotations
 
 import json
 import logging
+import threading
 import typing as T
 
 import numpy as np
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import scoped_session
 
-from config import Config
+from app.search import embedding_model
 
 logger = logging.getLogger(f"diachronicon.{__name__}")
 
-# Fields embedded per construction.
-# "change_comment" is a virtual field: all Change.comment values for a
-# construction are joined and embedded as a single vector.
-EMBED_FIELDS: T.List[str] = [
-    "contemporary_meaning",
-    "variation",
-    "change_comment",
-]
-
-# Weight applied to each field's cosine score before the weighted average.
-# Higher value = stronger influence on final ranking.
+EMBED_FIELDS: T.List[str] = ["contemporary_meaning", "variation", "change_comment"]
 FIELD_WEIGHTS: T.Dict[str, float] = {
     "contemporary_meaning": 1.0,
     "variation": 0.5,
     "change_comment": 2.0,
 }
-
-# Separator used when joining multiple change comments into one text
 _COMMENT_SEP = " | "
-
-# Cached model — loaded once per process on first call
-_model = None
+INDEX_BATCH_SIZE = 8          # small batches keep the indexing memory peak low
 
 
-def _get_model():
-    """Lazy-load the sentence-transformers model."""
-    global _model
-    if _model is None:
-        try:
-            from sentence_transformers import SentenceTransformer
-        except ImportError:
-            raise ImportError(
-                "sentence-transformers is not installed. "
-                "Run: pip install sentence-transformers"
-            )
-        model_name = getattr(Config, "EMBEDDING_MODEL",
-                             "paraphrase-multilingual-mpnet-base-v2")
-        logger.info(f"Loading embedding model: {model_name}")
-        _model = SentenceTransformer(model_name)
-        logger.info("Embedding model loaded.")
-    return _model
+# ---------------------------------------------------------------------------
+# Encoder (ONNX Runtime + tokenizers, mean pooling, L2-normalised)
+# ---------------------------------------------------------------------------
+
+class _Encoder:
+    def __init__(self):
+        import onnxruntime as ort
+        from tokenizers import Tokenizer
+
+        model_path, tokenizer_path = embedding_model.fetch()
+        options = ort.SessionOptions()
+        self.session = ort.InferenceSession(
+            model_path, options, providers=['CPUExecutionProvider'])
+        self.input_names = {i.name for i in self.session.get_inputs()}
+        self.tokenizer = Tokenizer.from_file(tokenizer_path)
+        self.tokenizer.enable_truncation(embedding_model.MAX_SEQ_LENGTH)
+        self.tokenizer.enable_padding()
+
+    def encode(self, texts: T.List[str], batch_size: int = 32) -> np.ndarray:
+        chunks = []
+        for start in range(0, len(texts), batch_size):
+            encoded = self.tokenizer.encode_batch(texts[start:start + batch_size])
+            ids = np.array([e.ids for e in encoded], dtype=np.int64)
+            mask = np.array([e.attention_mask for e in encoded], dtype=np.int64)
+            feed = {'input_ids': ids, 'attention_mask': mask}
+            if 'token_type_ids' in self.input_names:
+                feed['token_type_ids'] = np.zeros_like(ids)
+            hidden = self.session.run(None, feed)[0]
+            weights = mask[..., None].astype(np.float32)
+            pooled = (hidden * weights).sum(axis=1) / np.clip(weights.sum(axis=1), 1e-9, None)
+            pooled /= np.linalg.norm(pooled, axis=1, keepdims=True) + 1e-10
+            chunks.append(pooled.astype(np.float32))
+        return np.vstack(chunks) if chunks else np.zeros((0, 0), dtype=np.float32)
 
 
-def _embed(texts: T.List[str]) -> np.ndarray:
-    """Embed a list of strings, returning an (N, D) float32 array."""
-    model = _get_model()
-    return model.encode(texts, convert_to_numpy=True, show_progress_bar=False)
+_encoder: T.Optional[_Encoder] = None
+_encoder_lock = threading.Lock()
 
 
-def _build_comment_texts(
-    constructions, db_session
-) -> T.Dict[int, str]:
-    """Return a mapping of construction_id → concatenated change comments.
+def _get_encoder() -> _Encoder:
+    global _encoder
+    if _encoder is None:
+        with _encoder_lock:
+            if _encoder is None:
+                logger.info('Loading embedding model %s', embedding_model.model_id())
+                _encoder = _Encoder()
+                logger.info('Embedding model loaded.')
+    return _encoder
 
-    Only non-empty, non-null comments are included.
-    Constructions with no comments are omitted from the returned dict.
-    """
+
+def _embed(texts: T.List[str], batch_size: int = 32) -> np.ndarray:
+    return _get_encoder().encode(texts, batch_size=batch_size)
+
+
+# ---------------------------------------------------------------------------
+# Index
+# ---------------------------------------------------------------------------
+
+def _build_comment_texts(constructions, db_session) -> T.Dict[int, str]:
+    """construction_id → concatenated non-empty change comments."""
     from app.models import Change
 
-    construction_ids = [c.id for c in constructions]
-
-    changes = (
-        db_session.query(Change)
-        .filter(
-            Change.construction_id.in_(construction_ids),
-            Change.comment.isnot(None),
-            Change.comment != '',
-        )
-        .all()
-    )
-
+    ids = [c.id for c in constructions]
     comment_map: T.Dict[int, T.List[str]] = {}
-    for ch in changes:
+    for ch in (db_session.query(Change)
+               .filter(Change.construction_id.in_(ids),
+                       Change.comment.isnot(None), Change.comment != '')
+               .order_by(Change.id)):
         comment_map.setdefault(ch.construction_id, []).append(ch.comment.strip())
+    return {cid: _COMMENT_SEP.join(c) for cid, c in comment_map.items() if c}
 
-    return {
-        cid: _COMMENT_SEP.join(comments)
-        for cid, comments in comment_map.items()
-        if comments
-    }
-
-
-# ---------------------------------------------------------------------------
-# Public functions
-# ---------------------------------------------------------------------------
 
 def build_index(
     db_session: scoped_session,
     published_only: bool = True,
-    batch_size: int = 64,
+    batch_size: int = INDEX_BATCH_SIZE,
     verbose: bool = False,
     construction_ids: T.Optional[T.List[int]] = None,
 ) -> int:
-    """Compute embeddings for all constructions and store in the database.
+    """(Re)compute embeddings and store them. Returns rows written.
 
-    Existing rows for a construction+field are replaced (upsert by delete+insert).
-
-    Parameters
-    ----------
-    db_session:
-        Active SQLAlchemy scoped session.
-    published_only:
-        If True (default), only embed published constructions.
-    batch_size:
-        Number of constructions to embed in each forward pass.
-    verbose:
-        Print progress to stdout.
-    construction_ids:
-        Only (re)embed these constructions. Their old rows are removed first,
-        so a field that has been emptied loses its stale embedding.
-
-    Returns
-    -------
-    int
-        Number of embedding rows written.
+    Without ``construction_ids`` every stored vector is replaced (vectors made
+    by another model are useless). With it, only those constructions are
+    re-embedded, so an emptied field also loses its old vector.
     """
     from app.models import Construction, ConstructionEmbedding
 
-    model_name = getattr(Config, "EMBEDDING_MODEL",
-                         "paraphrase-multilingual-mpnet-base-v2")
+    stale = db_session.query(ConstructionEmbedding)
+    if construction_ids is not None:
+        stale = stale.filter(ConstructionEmbedding.construction_id.in_(construction_ids))
+    stale.delete(synchronize_session=False)
+    db_session.commit()
 
-    # Fetch constructions
     stmt = select(Construction)
     if published_only:
         stmt = stmt.where(Construction.is_published.is_(True))
     if construction_ids is not None:
         stmt = stmt.where(Construction.id.in_(construction_ids))
-        (
-            db_session.query(ConstructionEmbedding)
-            .filter(ConstructionEmbedding.construction_id.in_(construction_ids))
-            .delete(synchronize_session=False)
-        )
-        db_session.commit()
     constructions = db_session.execute(stmt).scalars().all()
-
     if not constructions:
-        logger.warning("build_index: no constructions found.")
         return 0
 
-    if verbose:
-        print(f"Building index for {len(constructions)} constructions "
-              f"across {len(EMBED_FIELDS)} fields…")
-
-    # Pre-compute aggregated change comments (one text per construction)
+    model_name = embedding_model.model_id()
     comment_texts = _build_comment_texts(constructions, db_session)
     if verbose:
-        print(f"  {len(comment_texts)} constructions have change comments.")
+        print(f"Embedding {len(constructions)} constructions with {model_name}")
 
     rows_written = 0
-
     for field_name in EMBED_FIELDS:
-
-        # Build (construction_id, text) pairs for this field
         if field_name == "change_comment":
-            id_text_pairs = [
-                (cid, text)
-                for cid, text in comment_texts.items()
-            ]
+            pairs = list(comment_texts.items())
         else:
-            id_text_pairs = [
-                (c.id, getattr(c, field_name, None))
-                for c in constructions
-                if getattr(c, field_name, None)
-            ]
-
-        if not id_text_pairs:
-            if verbose:
-                print(f"  [{field_name}] no data, skipping.")
+            pairs = [(c.id, getattr(c, field_name)) for c in constructions
+                     if getattr(c, field_name) and getattr(c, field_name).strip() not in ('', '-')]
+        if not pairs:
             continue
-
-        ids, texts = zip(*id_text_pairs)
-
-        # Embed in batches
-        all_embeddings: T.List[np.ndarray] = []
-        for i in range(0, len(texts), batch_size):
-            batch = list(texts[i: i + batch_size])
-            vecs = _embed(batch)
-            all_embeddings.append(vecs)
-            if verbose:
-                done = min(i + batch_size, len(texts))
-                print(f"  [{field_name}] {done}/{len(texts)}")
-
-        embeddings = np.vstack(all_embeddings)
-
-        # Delete old rows for this field and replace
-        (
-            db_session.query(ConstructionEmbedding)
-            .filter(
-                ConstructionEmbedding.construction_id.in_(list(ids)),
-                ConstructionEmbedding.field_name == field_name,
-            )
-            .delete(synchronize_session=False)
-        )
-
-        for constr_id, vec in zip(ids, embeddings):
-            row = ConstructionEmbedding(
-                construction_id=constr_id,
-                field_name=field_name,
-                embedding=json.dumps(vec.tolist()),
+        ids, texts = zip(*pairs)
+        vectors = _embed(list(texts), batch_size=batch_size)
+        for cid, vec in zip(ids, vectors):
+            db_session.add(ConstructionEmbedding(
+                construction_id=cid, field_name=field_name,
+                embedding=json.dumps([round(float(x), 6) for x in vec]),
                 embedding_model=model_name,
-            )
-            db_session.add(row)
+            ))
             rows_written += 1
-
         db_session.commit()
-
-    if verbose:
-        print(f"Done. {rows_written} embedding rows written.")
-
+        if verbose:
+            print(f"  {field_name}: {len(ids)} vectors")
     return rows_written
 
 
 def embed_construction(construction_id: int, db_session: scoped_session) -> int:
     """Refresh the embeddings of one construction (called after publishing)."""
-    return build_index(db_session, published_only=True,
-                       construction_ids=[construction_id])
+    return build_index(db_session, published_only=True, construction_ids=[construction_id])
+
+
+def needs_rebuild(db_session: scoped_session) -> bool:
+    """Vectors from another model, or published constructions without any."""
+    from app.models import Construction, ConstructionEmbedding
+
+    current = embedding_model.model_id()
+    foreign = db_session.query(ConstructionEmbedding.id).filter(
+        ConstructionEmbedding.embedding_model != current).first()
+    if foreign is not None:
+        return True
+    embedded = {cid for (cid,) in db_session.query(ConstructionEmbedding.construction_id).distinct()}
+    published = {cid for (cid,) in db_session.query(Construction.id)
+                 .filter(Construction.is_published.is_(True))}
+    # constructions with no text at all legitimately have no vectors
+    return len(published - embedded) > max(5, len(published) // 20)
+
+
+# ---------------------------------------------------------------------------
+# Search
+# ---------------------------------------------------------------------------
+
+# Parsed vectors, rebuilt when the stored rows change (cheap check per query)
+_matrix_cache: T.Dict[str, T.Any] = {}
+_matrix_lock = threading.Lock()
+
+
+def _load_matrix(db_session, fields):
+    from app.models import ConstructionEmbedding
+
+    model_name = embedding_model.model_id()
+    signature = db_session.execute(
+        select(func.count(ConstructionEmbedding.id), func.max(ConstructionEmbedding.id))
+        .where(ConstructionEmbedding.embedding_model == model_name,
+               ConstructionEmbedding.field_name.in_(fields))
+    ).one()
+    key = (model_name, tuple(fields), tuple(signature))
+    with _matrix_lock:
+        cached = _matrix_cache.get('entry')
+        if cached and cached[0] == key:
+            return cached[1]
+        rows = (db_session.query(ConstructionEmbedding)
+                .filter(ConstructionEmbedding.embedding_model == model_name,
+                        ConstructionEmbedding.field_name.in_(fields)).all())
+        ids, weights, vectors = [], [], []
+        for row in rows:
+            try:
+                vectors.append(np.asarray(json.loads(row.embedding), dtype=np.float32))
+            except (json.JSONDecodeError, ValueError):
+                continue
+            ids.append(row.construction_id)
+            weights.append(FIELD_WEIGHTS.get(row.field_name, 1.0))
+        data = None
+        if vectors:
+            matrix = np.vstack(vectors)
+            matrix /= np.linalg.norm(matrix, axis=1, keepdims=True) + 1e-10
+            data = (np.asarray(ids), np.asarray(weights, dtype=np.float32), matrix)
+        _matrix_cache['entry'] = (key, data)
+        return data
 
 
 def semantic_search(
@@ -262,76 +250,25 @@ def semantic_search(
     top_k: int = 20,
     fields: T.Optional[T.List[str]] = None,
 ) -> T.List[T.Tuple[int, float]]:
-    """Return construction IDs ranked by semantic similarity to query_text.
-
-    Scores from different fields are combined as a weighted average using
-    FIELD_WEIGHTS. Fields not present in FIELD_WEIGHTS default to weight 1.0.
-
-    Parameters
-    ----------
-    query_text:
-        Free-text query in any language (Russian preferred).
-    db_session:
-        Active SQLAlchemy scoped session.
-    top_k:
-        Maximum number of results to return.
-    fields:
-        Which embedding fields to search. Defaults to EMBED_FIELDS.
-
-    Returns
-    -------
-    List of (construction_id, score) tuples, highest score first.
-    Returns an empty list if no embeddings are stored.
-    """
-    from app.models import ConstructionEmbedding
-
+    """Constructions ranked by the weighted average of per-field cosine scores."""
     if not query_text or not query_text.strip():
         return []
 
-    search_fields = fields or EMBED_FIELDS
-
-    # Load all embeddings for the requested fields
-    rows = (
-        db_session.query(ConstructionEmbedding)
-        .filter(ConstructionEmbedding.field_name.in_(search_fields))
-        .all()
-    )
-
-    if not rows:
-        logger.warning(
-            "semantic_search: no embeddings found. "
-            "Run `flask embeddings rebuild` first."
-        )
+    data = _load_matrix(db_session, list(fields or EMBED_FIELDS))
+    if data is None:
+        logger.warning("semantic_search: no embeddings for model %s. "
+                       "Run `flask embeddings rebuild`.", embedding_model.model_id())
         return []
+    ids, weights, matrix = data
 
-    # Embed the query once
-    query_vec = _embed([query_text.strip()])[0]
-    query_norm = query_vec / (np.linalg.norm(query_vec) + 1e-10)
+    query = _embed([query_text.strip()])[0]
+    scores = matrix @ query
 
-    # Accumulate weighted scores per construction
-    # scores_by_id maps construction_id → list of (weighted_score, weight)
-    scores_by_id: T.Dict[int, T.List[T.Tuple[float, float]]] = {}
-
-    for row in rows:
-        try:
-            vec = np.array(json.loads(row.embedding), dtype=np.float32)
-        except (json.JSONDecodeError, ValueError):
-            continue
-
-        vec_norm = vec / (np.linalg.norm(vec) + 1e-10)
-        raw_score = float(np.dot(query_norm, vec_norm))
-        weight = FIELD_WEIGHTS.get(row.field_name, 1.0)
-
-        scores_by_id.setdefault(row.construction_id, []).append(
-            (raw_score * weight, weight)
-        )
-
-    # Weighted average: sum(score * weight) / sum(weight)
-    averaged: T.List[T.Tuple[int, float]] = []
-    for cid, weighted_pairs in scores_by_id.items():
-        total_weighted = sum(ws for ws, _ in weighted_pairs)
-        total_weight = sum(w for _, w in weighted_pairs)
-        averaged.append((cid, total_weighted / total_weight))
-
-    averaged.sort(key=lambda x: x[1], reverse=True)
-    return averaged[:top_k]
+    totals: T.Dict[int, T.List[float]] = {}
+    for cid, w, s in zip(ids.tolist(), weights.tolist(), scores.tolist()):
+        acc = totals.setdefault(cid, [0.0, 0.0])
+        acc[0] += s * w
+        acc[1] += w
+    ranked = sorted(((cid, a / b) for cid, (a, b) in totals.items()),
+                    key=lambda x: x[1], reverse=True)
+    return ranked[:top_k]

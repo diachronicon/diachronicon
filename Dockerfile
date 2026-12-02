@@ -11,17 +11,15 @@ RUN apt-get update \
 
 WORKDIR /app
 
-# CPU-only torch first (the default PyPI wheel pulls in ~4 GB of CUDA libraries)
 COPY requirements.txt .
-RUN pip install torch==2.10.0 --index-url https://download.pytorch.org/whl/cpu \
-    && pip install -r requirements.txt
+RUN pip install -r requirements.txt
 
-# Bake the sentence-embedding model into the image so the server never downloads at runtime
-ENV HF_HOME=/opt/huggingface \
-    EMBEDDING_MODEL=paraphrase-multilingual-mpnet-base-v2
-RUN python -c "from sentence_transformers import SentenceTransformer as S; S('paraphrase-multilingual-mpnet-base-v2')"
-ENV HF_HUB_OFFLINE=1 \
-    TRANSFORMERS_OFFLINE=1
+# Bake the embedding model (int8 ONNX, ~280 MB, the file matching this CPU)
+# into the image so the server never downloads at runtime
+ENV HF_HOME=/opt/huggingface
+COPY app/search/embedding_model.py /tmp/embedding_model.py
+RUN python /tmp/embedding_model.py && rm /tmp/embedding_model.py
+ENV HF_HUB_OFFLINE=1
 
 COPY app app
 COPY migrations migrations
@@ -44,7 +42,7 @@ VOLUME /data
 EXPOSE 8000
 
 ENTRYPOINT ["entrypoint.sh"]
-# One worker keeps a single copy of the ~1 GB embedding model in memory;
+# One worker keeps a single copy of the embedding model (~0.6 GB) in memory;
 # threads handle concurrent requests (SQLite has one writer anyway).
 CMD ["gunicorn", "--workers", "1", "--threads", "4", "--timeout", "120", \
      "--no-control-socket", "--bind", "0.0.0.0:8000", "--access-logfile", "-", \

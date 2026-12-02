@@ -10,3 +10,5 @@ __pycache__
 .idea
 *env*/
 node_modules
+*.db-wal
+*.db-shm

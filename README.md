@@ -41,7 +41,9 @@ FLASK_DEBUG=1 flask --app runserver run
 `FLASK_DEBUG=1` allows running without `SECRET_KEY`. Create an account with
 `flask --app runserver users create <name> <email> --role annotator`.
 
-Tests never touch `diachronicon.db`: each test gets its own migrated copy.
+Tests never touch `diachronicon.db`: each test gets its own migrated copy. Semantic-search
+tests need the model files (~290 MB, downloaded once into the Hugging Face cache):
+`python app/search/embedding_model.py`.
 
 ```sh
 python -m pytest
@@ -88,12 +90,15 @@ docker compose exec web flask users create <name> <email> --role annotator
 - Data lives in the `diachronicon-data` volume (`/data/diachronicon.db`). On the first
   start the seed database from the image is copied there. Every start runs the Alembic
   migrations. Rebuilding or upgrading the image never overwrites the volume.
-- The image is CPU-only (about 2.7 GB, of which about 1 GB is the embedding model baked in
-  for semantic search).
-- Memory: about 110 MB until the first semantic search; then the model is loaded and the
-  container needs about 1 GB (peak 1.7 GB if nothing limits it, most of it reclaimable
-  file cache). The cap (`DIACHRONICON_MEM_LIMIT`, default `1200m`) must stay **below** the
-  server's RAM. A 2 GB server works with the default cap; 4 GB is comfortable.
+- The image is about 0.85 GB, including the embedding model for semantic search
+  (`paraphrase-multilingual-mpnet-base-v2`, int8-quantised, run with ONNX Runtime; no
+  PyTorch). See `app/search/embedding_model.py`.
+- Memory: about 100–120 MB until the first semantic search; then the model is loaded
+  (~1.5 s) and the container uses about 0.7 GB. The cap (`DIACHRONICON_MEM_LIMIT`,
+  default `900m`, minimum ~700m) must stay **below** the server's RAM. A 2 GB server is
+  enough.
+- When the model changes, the container re-embeds the database on its next start
+  (`flask embeddings ensure` in the entrypoint, ~15 s).
 
 ### Operations
 

@@ -6,6 +6,7 @@ Usage
 -----
     flask embeddings rebuild          # embed all published constructions
     flask embeddings rebuild --all    # include drafts/unpublished
+    flask embeddings ensure           # rebuild only if missing / made by another model
     flask embeddings status           # show index coverage
 """
 import click
@@ -47,6 +48,24 @@ def rebuild(include_all: bool):
         raise
 
 
+@embeddings_cli.command('ensure')
+def ensure():
+    """Rebuild the index only if it is missing or was made by another model.
+
+    Run by the Docker entrypoint before the web server starts.
+    """
+    from app.search import embedding_model
+    from app.search.semantic import build_index, needs_rebuild
+
+    db_session = current_app.db_session
+    if not needs_rebuild(db_session):
+        click.echo(f"Embedding index is up to date ({embedding_model.model_id()}).")
+        return
+    click.echo(f"Embedding index is missing or stale; rebuilding with {embedding_model.model_id()}…")
+    n = build_index(db_session, published_only=True, verbose=True)
+    click.secho(f"✓ Index built: {n} embedding rows written.", fg='green')
+
+
 @embeddings_cli.command('status')
 def status():
     """Show how many constructions have embeddings vs total."""
@@ -66,6 +85,13 @@ def status():
         .count()
     )
 
+    from app.search import embedding_model
+    click.echo(f"Model:                   {embedding_model.model_id()}")
+    models = db_session.query(ConstructionEmbedding.embedding_model,
+                              func.count(ConstructionEmbedding.id)).group_by(
+        ConstructionEmbedding.embedding_model).all()
+    for name, count in models:
+        click.echo(f"  stored rows by {name}: {count}")
     click.echo(f"Constructions total:     {total}")
     click.echo(f"  published:             {published}")
     click.echo(f"  with embeddings:       {embedded}")
