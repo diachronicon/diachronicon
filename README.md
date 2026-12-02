@@ -97,6 +97,9 @@ docker compose exec web flask users create <name> <email> --role annotator
   (~1.5 s) and the container uses about 0.7 GB. The cap (`DIACHRONICON_MEM_LIMIT`,
   default `900m`, minimum ~700m) must stay **below** the server's RAM. A 2 GB server is
   enough.
+- The database is one SQLite file (`/data/diachronicon.db`, rollback journal). On start the
+  container checks it; a damaged file stops the start with a short message and recovery
+  steps. Never copy files into `/data` by hand while the site runs; use `replace_db.sh`.
 - When the model changes, the container re-embeds the database on its next start
   (`flask embeddings ensure` in the entrypoint, ~15 s).
 
@@ -108,6 +111,8 @@ docker compose exec web flask users create <name> <email> --role annotator
 | Accounts | `docker compose exec web flask users list / create / set-password / deactivate` |
 | Backup | `./scripts/backup_db.sh` (online SQLite backup into `/data/backups`, 30 days kept; put it in cron) |
 | Copy a backup out | `docker compose cp web:/data/backups/<file>.db ./` |
+| Restore a backup / bring in another database | `./scripts/replace_db.sh <file.db>` (checks it, keeps the current DB in `backups/`, restarts) |
+| Start over from the seed (deletes all data!) | `docker compose down -v && docker compose up -d` |
 | Rebuild the semantic index | `docker compose exec web flask embeddings rebuild` (publishing refreshes one construction automatically) |
 | Update the code | `git pull && docker compose up -d --build` |
 

@@ -23,10 +23,12 @@ def _is_sqlite_memory(uri: str) -> bool:
 
 
 def _set_sqlite_pragmas(dbapi_connection, connection_record):
-    """WAL lets readers and the single writer work concurrently; busy_timeout
-    makes a writer wait for a lock instead of failing immediately."""
+    """Classic rollback journal: the database is a single file whenever no
+    write is in progress, so it can be copied and backed up safely (WAL mode
+    keeps a side file, and a stale one replayed onto a replaced database
+    corrupts it). busy_timeout makes a writer wait for a lock instead of
+    failing immediately; at this site's write volume that is plenty."""
     cursor = dbapi_connection.cursor()
-    cursor.execute("PRAGMA journal_mode=WAL")
     cursor.execute("PRAGMA busy_timeout=5000")
     cursor.execute("PRAGMA foreign_keys=OFF")
     cursor.close()
