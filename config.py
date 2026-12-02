@@ -45,11 +45,9 @@ class Config(object):
     # ------------------------------------------------------------------
     # Semantic / vector search
     # ------------------------------------------------------------------
-    # 'paraphrase-multilingual-mpnet-base-v2' handles Russian well.
-    EMBEDDING_MODEL = (
-        os.environ.get('EMBEDDING_MODEL')
-        or 'paraphrase-multilingual-mpnet-base-v2'
-    )
+    # The model (paraphrase-multilingual-mpnet-base-v2, int8 ONNX) is chosen in
+    # app/search/embedding_model.py; override with EMBEDDING_MODEL /
+    # EMBEDDING_ONNX_FILE in the environment.
     # Recompute a construction's embeddings right after it is published.
     EMBED_ON_PUBLISH = _env_flag('EMBED_ON_PUBLISH', True)
 

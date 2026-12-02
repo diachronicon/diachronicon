@@ -9,10 +9,12 @@ services:
     volumes:
       - diachronicon-data:/data
     restart: unless-stopped
-    # Hard cap: the container is killed and restarted (restart: unless-stopped)
-    # instead of growing; no swap on top of the 3 GB.
-    mem_limit: 3g
-    memswap_limit: 3g
+    # Hard cap, no swap. Must be BELOW the server's RAM, otherwise the kernel's
+    # OOM killer fires first and may kill anything on the machine. ~700 MB is
+    # the measured minimum once semantic search has loaded its model; set
+    # DIACHRONICON_MEM_LIMIT in .env to change it.
+    mem_limit: ${DIACHRONICON_MEM_LIMIT:-900m}
+    memswap_limit: ${DIACHRONICON_MEM_LIMIT:-900m}
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/about', timeout=5)"]
       interval: 30s
